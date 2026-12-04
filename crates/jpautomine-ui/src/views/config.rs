@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use eframe::egui;
 use jpautomine_core::{
-    config::{AudioFormat, AudioSourceConfig, AudioSourceKind, Config},
+    config::{AudioFormat, AudioSourceConfig, AudioSourceKind, Config, SubtitleSyncMode},
     subtitles::{SubtitleFormat, filter::validate_custom_regexes, parse_subtitle_str_with_config},
     tokenizer::download::SudachiDictVariant,
 };
@@ -392,6 +392,40 @@ impl ConfigView {
             &mut sub.remove_continuation_symbols,
             "Remove continuation symbols ( ➨, ➡, →, ... )",
         );
+
+        ui.add_space(6.0);
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.strong("Subtitle Auto-Sync (alass)");
+            ui.horizontal(|ui| {
+                ui.label("Auto-Sync Mode:");
+                egui::ComboBox::from_id_salt("cfg_sub_sync_mode")
+                    .selected_text(sub.sync_mode.display_name())
+                    .width(240.0)
+                    .show_ui(ui, |ui| {
+                        for mode in [
+                            SubtitleSyncMode::Off,
+                            SubtitleSyncMode::Auto,
+                            SubtitleSyncMode::ReferenceSub,
+                            SubtitleSyncMode::Audio,
+                        ] {
+                            ui.selectable_value(&mut sub.sync_mode, mode, mode.display_name());
+                        }
+                    });
+            });
+            ui.checkbox(
+                &mut sub.sync_no_splits,
+                "Single global offset only (disable split alignment)",
+            );
+            ui.horizontal(|ui| {
+                ui.label("Split penalty:");
+                ui.add_enabled(
+                    !sub.sync_no_splits,
+                    egui::DragValue::new(&mut sub.sync_split_penalty)
+                        .range(1.0..=100.0)
+                        .speed(0.5),
+                );
+            });
+        });
 
         ui.add_space(6.0);
         ui.strong("Custom Regex Filters (one pattern per line):");

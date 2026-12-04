@@ -5,7 +5,7 @@ use std::sync::{Arc, mpsc};
 use eframe::egui;
 use jpautomine_core::anki::AnkiClient;
 use jpautomine_core::audio::test_expression_audio;
-use jpautomine_core::config::Config;
+use jpautomine_core::config::{Config, SubtitleSyncMode};
 use jpautomine_core::dictionary::download::{RecommendedDict, download_and_import_recommended};
 use jpautomine_core::dictionary::{DictionaryCategory, DictionaryManager, InstalledDictionary};
 use jpautomine_core::events::MiningEvent;
@@ -357,8 +357,9 @@ impl AppState {
     pub fn spawn_preview_jobs(
         &mut self,
         ctx: &egui::Context,
-        jobs: Vec<(Option<PathBuf>, Option<PathBuf>)>,
+        jobs: Vec<(Option<PathBuf>, Option<PathBuf>, i64)>,
         deck_override: Option<String>,
+        sync_mode_override: Option<SubtitleSyncMode>,
     ) {
         let tx = self.tx.clone();
         let ctx = ctx.clone();
@@ -376,12 +377,17 @@ impl AppState {
                 }
             });
 
-            for (job_index, (video_path, subtitle_path)) in jobs.into_iter().enumerate() {
+            for (job_index, (video_path, subtitle_path, sub_offset_ms)) in
+                jobs.into_iter().enumerate()
+            {
                 let req = MineRequest {
                     video_path,
                     subtitle_path,
                     deck_override: deck_override.clone(),
                     dry_run: true,
+                    sub_offset_ms,
+                    sync_mode_override,
+                    ref_sub_path: None,
                 };
                 let res = analyze_mining_candidates(&config, &req, Some(ev_tx.clone()))
                     .await

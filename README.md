@@ -66,9 +66,12 @@ jpautomine mine episode01.mkv --dry-run
 jpautomine mine episode01.mkv
 
 # 5. Mine a full season directory (auto-pairs subtitles by stem or episode number)
-jpautomine mine ./season1/ --deck "Japanese::Mining"
+jpautomine mine ./season1/ --deck "Japanese::Mining" --auto-sync
 
-# 6. Manage expression audio ({audio}) sources
+# 6. Shift or auto-sync a subtitle file directly
+jpautomine sync episode01.srt --reference episode01.mkv --offset -500
+
+# 7. Manage expression audio ({audio}) sources
 jpautomine audio list
 jpautomine audio add-recommended
 jpautomine audio add custom-json --name "Local Audio" --url "http://localhost:5050/?term={term}&reading={reading}"
@@ -131,6 +134,7 @@ Customize subtitle cleaning (speaker parentheses, `[...]` brackets, `《》`/`�
 | Library | License |
 |---|---|
 | [hoshidicts](https://github.com/Manhhao/hoshidicts-rs) | GPL-3.0-or-later |
+| [alass-core](https://github.com/kaegi/alass) | GPL-3.0 |
 | [sudachi](https://github.com/WorksApplications/sudachi.rs) | Apache-2.0 |
 | [eframe](https://github.com/emilk/egui/tree/main/crates/eframe) & [egui_extras](https://github.com/emilk/egui) | MIT OR Apache-2.0 |
 | [rfd](https://github.com/PolyMeilex/rfd) | MIT |
@@ -153,6 +157,7 @@ Customize subtitle cleaning (speaker parentheses, `[...]` brackets, `《》`/`�
 
 * **[Yomitan](https://github.com/yomidevs/yomitan)** (`GPL-3.0-or-later`): Yomitan's dictionary archive schema, structured-content glossary HTML formatting, compact glossary layout, and `{marker}` Anki field-mapping token conventions inspired and informed `jpautomine`'s card builder and field-mapping UI.
 * **[hoshidicts](https://github.com/Manhhao/hoshidicts)** & **[hoshidicts-rs](https://github.com/Manhhao/hoshidicts-rs)** (`GPL-3.0-or-later`): Dictionary indexing, deinflection, and lookup engine.
+* **[alass](https://github.com/kaegi/alass)** (`GPL-3.0`): Automatic language-agnostic subtitle synchronization (`alass-core`).
 * **[SudachiDict](https://github.com/WorksApplications/SudachiDict)** (`Apache-2.0`): Japanese morphological analyzer dictionaries by Works Applications.
 * **[AnkiConnect](https://github.com/FooSoft/anki-connect)** (`GPL-3.0`): Local HTTP API used to read known vocabulary decks and upload mined notes to Anki.
 * **Recommended Dictionaries** (optionally downloaded on user request):

@@ -4,6 +4,7 @@ use eframe::egui;
 use egui_extras::{Column, TableBuilder};
 use jpautomine_core::batch::discover_mining_jobs;
 use jpautomine_core::card::CardData;
+use jpautomine_core::config::SubtitleSyncMode;
 use jpautomine_core::events::MiningEvent;
 use jpautomine_core::pipeline::{AnalysisResult, ExportResult};
 
@@ -13,6 +14,7 @@ use crate::state::AppState;
 pub struct QueuedJob {
     pub video_path: Option<PathBuf>,
     pub subtitle_path: Option<PathBuf>,
+    pub offset_ms: i64,
 }
 
 #[derive(Debug, Clone)]
@@ -27,10 +29,12 @@ pub struct PreviewCandidateRow {
 pub struct MineView {
     pub jobs: Vec<QueuedJob>,
     pub deck_override: String,
+    pub sync_mode_override: Option<SubtitleSyncMode>,
     pub preview_rows: Vec<PreviewCandidateRow>,
     pub job_analyses: Vec<Option<AnalysisResult>>,
     pub media_progress: Option<(usize, usize, String)>,
     pub audio_progress: Option<(usize, usize, String)>,
+    pub sync_notes: Vec<String>,
     pub warnings: Vec<String>,
     pub export_totals: Option<(usize, usize)>,
     pub pending_export_after_preview: bool,
@@ -46,6 +50,7 @@ impl MineView {
                         self.jobs.push(QueuedJob {
                             video_path,
                             subtitle_path,
+                            offset_ms: 0,
                         });
                         added += 1;
                     }
@@ -68,6 +73,15 @@ impl MineView {
                 if state.busy_label.is_some() {
                     state.busy_label = Some(format!("Parsed {line_count} lines from {source}..."));
                 }
+            }
+            MiningEvent::SubtitlesSynced {
+                reference,
+                median_offset_ms,
+                split_count,
+            } => {
+                self.sync_notes.push(format!(
+                    "Synced via {reference} (median offset: {median_offset_ms:+} ms, {split_count} segment(s))"
+                ));
             }
             MiningEvent::KnownWordsLoaded { count } => {
                 if state.busy_label.is_some() {
@@ -184,19 +198,20 @@ impl MineView {
     fn start_preview(&mut self, ctx: &egui::Context, state: &mut AppState) {
         self.preview_rows.clear();
         self.job_analyses.clear();
+        self.sync_notes.clear();
         self.warnings.clear();
         self.export_totals = None;
         let jobs: Vec<_> = self
             .jobs
             .iter()
-            .map(|j| (j.video_path.clone(), j.subtitle_path.clone()))
+            .map(|j| (j.video_path.clone(), j.subtitle_path.clone(), j.offset_ms))
             .collect();
         let deck_override = if self.deck_override.trim().is_empty() {
             None
         } else {
             Some(self.deck_override.trim().to_string())
         };
-        state.spawn_preview_jobs(ctx, jobs, deck_override);
+        state.spawn_preview_jobs(ctx, jobs, deck_override, self.sync_mode_override);
     }
 
     fn start_export(&mut self, ctx: &egui::Context, state: &mut AppState) {
@@ -312,6 +327,7 @@ impl MineView {
                         self.jobs.clear();
                         self.preview_rows.clear();
                         self.job_analyses.clear();
+                        self.sync_notes.clear();
                         self.warnings.clear();
                         self.export_totals = None;
                     }
@@ -349,6 +365,35 @@ impl MineView {
                                 }
                             });
                     }
+
+                    ui.add_space(8.0);
+                    ui.label("Auto-Sync:");
+                    let sync_label = match self.sync_mode_override {
+                        None => format!("Default ({})", state.config.subtitles.sync_mode.display_name()),
+                        Some(m) => m.display_name().to_string(),
+                    };
+                    egui::ComboBox::from_id_salt("mine_sync_override")
+                        .selected_text(sync_label)
+                        .width(210.0)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(
+                                &mut self.sync_mode_override,
+                                None,
+                                format!("Default ({})", state.config.subtitles.sync_mode.display_name()),
+                            );
+                            for mode in [
+                                SubtitleSyncMode::Off,
+                                SubtitleSyncMode::Auto,
+                                SubtitleSyncMode::ReferenceSub,
+                                SubtitleSyncMode::Audio,
+                            ] {
+                                ui.selectable_value(
+                                    &mut self.sync_mode_override,
+                                    Some(mode),
+                                    mode.display_name(),
+                                );
+                            }
+                        });
                 });
             });
 
@@ -361,7 +406,7 @@ impl MineView {
                 .show(ui, |ui| {
                     let mut remove_idx = None;
                     egui::Grid::new("mine_jobs_grid")
-                        .num_columns(4)
+                        .num_columns(5)
                         .spacing([8.0, 4.0])
                         .striped(true)
                         .show(ui, |ui| {
@@ -381,6 +426,16 @@ impl MineView {
                                 ui.label(format!("{}.", idx + 1));
                                 ui.label(v_label);
                                 ui.label(format!("↔ {s_label}"));
+                                ui.horizontal(|ui| {
+                                    ui.label("Offset (ms):");
+                                    ui.add_enabled(
+                                        !busy,
+                                        egui::DragValue::new(&mut job.offset_ms)
+                                            .range(-120_000..=120_000)
+                                            .speed(50),
+                                    )
+                                    .on_disabled_hover_text(busy_hint);
+                                });
                                 ui.horizontal(|ui| {
                                     if ui
                                         .add_enabled(!busy, egui::Button::new("Set Sub...").small())
@@ -439,6 +494,13 @@ impl MineView {
                 }
             }
         });
+
+        if !self.sync_notes.is_empty() {
+            ui.add_space(4.0);
+            for note in &self.sync_notes {
+                ui.colored_label(egui::Color32::from_rgb(90, 190, 140), note);
+            }
+        }
 
         if !self.warnings.is_empty() {
             ui.add_space(4.0);
