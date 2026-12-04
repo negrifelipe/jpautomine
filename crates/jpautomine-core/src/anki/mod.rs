@@ -163,6 +163,16 @@ impl AnkiClient {
         Ok(known)
     }
 
+    pub async fn validate_deck_exists(&self, deck_name: &str) -> Result<()> {
+        let decks = self.deck_names().await?;
+        if !decks.iter().any(|d| d == deck_name) {
+            anyhow::bail!(
+                "target deck '{deck_name}' was not found in Anki. Available decks: {decks:?}. Update `target_deck` in config.toml or pass `--deck \"<name>\"`."
+            );
+        }
+        Ok(())
+    }
+
     pub async fn validate_field_mapping(
         &self,
         note_type: &str,

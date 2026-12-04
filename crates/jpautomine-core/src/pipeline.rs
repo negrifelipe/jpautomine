@@ -183,7 +183,8 @@ pub async fn run_mining_pipeline_with_deps(
         });
     }
 
-    // Fail fast before running FFmpeg if [field_mapping] is invalid.
+    // Fail fast before running FFmpeg if target deck or [field_mapping] is invalid.
+    anki.validate_deck_exists(&target_deck).await?;
     anki.validate_field_mapping(&config.anki.note_type, &config.field_mapping)
         .await?;
 
@@ -384,6 +385,7 @@ mod tests {
         std::fs::write(&sub_path, "1\n00:00:01,000 --> 00:00:03,000\n猫がいる。\n").unwrap();
 
         let url = spawn_mock_anki(|action, _params| match action {
+            "deckNames" => json!({"result": ["Japanese::Mining"], "error": null}),
             "findNotes" => json!({"result": [], "error": null}),
             "modelFieldNames" => json!({
                 "result": ["Expression", "Reading", "Sentence", "MainDefinition", "Glossary", "PitchPosition", "FreqSort", "SentenceAudio", "Picture", "MiscInfo"],
