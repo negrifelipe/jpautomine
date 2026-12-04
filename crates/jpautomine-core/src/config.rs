@@ -17,6 +17,7 @@ pub struct Config {
     pub filters: FilterConfig,
     pub tokenizer: TokenizerConfig,
     pub media: MediaConfig,
+    pub audio: AudioConfig,
     pub glossary: GlossaryConfig,
     /// Whether the first-run GUI onboarding wizard has been completed.
     #[serde(default)]
@@ -32,6 +33,7 @@ impl Default for Config {
             filters: FilterConfig::default(),
             tokenizer: TokenizerConfig::default(),
             media: MediaConfig::default(),
+            audio: AudioConfig::default(),
             glossary: GlossaryConfig::default(),
             onboarding_completed: false,
             field_mapping: default_field_mapping(),
@@ -171,6 +173,110 @@ impl Default for MediaConfig {
             concurrency: 4,
             extract_audio: true,
             extract_picture: true,
+        }
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum AudioSourceKind {
+    Jpod101,
+    Jisho,
+    LinguaLibre,
+    Wiktionary,
+    Custom,
+    CustomJson,
+}
+
+impl AudioSourceKind {
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Jpod101 => "JapanesePod101",
+            Self::Jisho => "Jisho",
+            Self::LinguaLibre => "Lingua Libre",
+            Self::Wiktionary => "Wiktionary",
+            Self::Custom => "Custom URL (Audio)",
+            Self::CustomJson => "Custom URL (Yomitan JSON)",
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Jpod101 => "jpod101",
+            Self::Jisho => "jisho",
+            Self::LinguaLibre => "lingua-libre",
+            Self::Wiktionary => "wiktionary",
+            Self::Custom => "custom",
+            Self::CustomJson => "custom-json",
+        }
+    }
+
+    pub fn requires_url(self) -> bool {
+        matches!(self, Self::Custom | Self::CustomJson)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AudioSourceConfig {
+    pub name: String,
+    pub kind: AudioSourceKind,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+impl AudioSourceConfig {
+    pub fn recommended() -> Vec<Self> {
+        vec![
+            Self {
+                name: "JapanesePod101".into(),
+                kind: AudioSourceKind::Jpod101,
+                url: None,
+                enabled: true,
+            },
+            Self {
+                name: "Jisho".into(),
+                kind: AudioSourceKind::Jisho,
+                url: None,
+                enabled: true,
+            },
+            Self {
+                name: "Lingua Libre".into(),
+                kind: AudioSourceKind::LinguaLibre,
+                url: None,
+                enabled: true,
+            },
+            Self {
+                name: "Wiktionary".into(),
+                kind: AudioSourceKind::Wiktionary,
+                url: None,
+                enabled: true,
+            },
+        ]
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct AudioConfig {
+    pub enabled: bool,
+    pub concurrency: usize,
+    pub timeout_secs: u64,
+    pub sources: Vec<AudioSourceConfig>,
+}
+
+impl Default for AudioConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            concurrency: 4,
+            timeout_secs: 10,
+            sources: AudioSourceConfig::recommended(),
         }
     }
 }

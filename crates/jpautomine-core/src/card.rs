@@ -23,6 +23,7 @@ pub const VALID_CARD_DATA_KEYS: &[&str] = &[
     "pitch_accent",
     "frequency_rank",
     "sentence_audio",
+    "expression_audio",
     "picture",
     "source_filename",
 ];
@@ -226,7 +227,8 @@ pub fn available_field_markers(dicts: &[InstalledDictionary]) -> Vec<MarkerOptio
         MarkerOption { token: "cloze-body-kana".into(), group: MarkerGroup::SentenceCloze, description: "Target word kana reading".into() },
         MarkerOption { token: "cloze-suffix".into(), group: MarkerGroup::SentenceCloze, description: "Text after target word".into() },
 
-        MarkerOption { token: "sentence_audio".into(), group: MarkerGroup::MediaSource, description: "Anki [sound:...] audio tag".into() },
+        MarkerOption { token: "audio".into(), group: MarkerGroup::MediaSource, description: "Expression pronunciation audio ([sound:...])".into() },
+        MarkerOption { token: "sentence_audio".into(), group: MarkerGroup::MediaSource, description: "Sentence audio clip from video ([sound:...])".into() },
         MarkerOption { token: "picture".into(), group: MarkerGroup::MediaSource, description: "Anki <img> screenshot tag".into() },
         MarkerOption { token: "source_filename".into(), group: MarkerGroup::MediaSource, description: "Source video/subtitle filename".into() },
     ];
@@ -286,6 +288,7 @@ pub struct CardData {
     pub pitch_accent: String,
     pub frequency_rank: String,
     pub sentence_audio: String,
+    pub expression_audio: String,
     pub picture: String,
     pub source_filename: String,
     pub start_ms: u64,
@@ -358,6 +361,7 @@ impl CardData {
             pitch_accent,
             frequency_rank: freq_rank.map(|r| r.to_string()).unwrap_or_default(),
             sentence_audio: String::new(),
+            expression_audio: String::new(),
             picture: String::new(),
             source_filename: source_filename.to_string(),
             start_ms: candidate.line.start_ms,
@@ -379,6 +383,10 @@ impl CardData {
         self.sentence_audio = format!("[sound:{filename}]");
     }
 
+    pub fn set_expression_audio_filename(&mut self, filename: &str) {
+        self.expression_audio = format!("[sound:{filename}]");
+    }
+
     pub fn set_picture_filename(&mut self, filename: &str) {
         self.picture = format!("<img src=\"{}\">", escape_html(filename));
     }
@@ -394,6 +402,7 @@ impl CardData {
         map.insert("pitch_accent", self.pitch_accent.clone());
         map.insert("frequency_rank", self.frequency_rank.clone());
         map.insert("sentence_audio", self.sentence_audio.clone());
+        map.insert("expression_audio", self.expression_audio.clone());
         map.insert("picture", self.picture.clone());
         map.insert("source_filename", self.source_filename.clone());
         map
@@ -520,7 +529,8 @@ impl CardData {
             "frequency-harmonic-rank" => render_harmonic_rank(&self.frequencies, self.frequency_value),
             "frequency-average-rank" => render_average_rank(&self.frequencies, self.frequency_value),
             "frequency-harmonic-occurrence" | "frequency-average-occurrence" => "0".to_string(),
-            "sentence_audio" | "audio" => self.sentence_audio.clone(),
+            "audio" | "expression_audio" => self.expression_audio.clone(),
+            "sentence_audio" | "sentence-audio" => self.sentence_audio.clone(),
             "picture" | "screenshot" => self.picture.clone(),
             "source_filename" | "document-title" => self.source_filename.clone(),
             "search-query" => {
@@ -647,9 +657,21 @@ impl CardData {
 
         let mut card = Self::from_lookup(&cand, Some(&entry), Some(350), "episode_01.mkv");
         card.set_audio_filename("episode_01_0000.opus");
+        card.set_expression_audio_filename("jpautomine_word_猫_ねこ.mp3");
         card.set_picture_filename("episode_01_0000.webp");
         card
     }
+}
+
+/// Returns `true` if any `[field_mapping]` entry references `{audio}` or `expression_audio`.
+pub fn uses_expression_audio(field_mapping: &BTreeMap<String, String>) -> bool {
+    field_mapping.values().any(|v| {
+        let t = v.trim();
+        t == "audio"
+            || t == "expression_audio"
+            || t.contains("{audio}")
+            || t.contains("{expression_audio}")
+    })
 }
 
 fn split_cloze(sentence: &str, byte_start: usize, byte_end: usize, surface: &str) -> (String, String, String) {
@@ -1234,5 +1256,34 @@ mod tests {
         );
         assert!(!is_valid_field_mapping_value("{nonexistent-marker}"));
         assert!(!is_valid_field_mapping_value("{unclosed"));
+    }
+
+    #[test]
+    fn expression_audio_marker_and_detection() {
+        let mut card = CardData::sample_preview(&[]);
+        card.set_audio_filename("sent.opus");
+        card.set_expression_audio_filename("word.mp3");
+
+        let opts = GlossaryConfig::default();
+        assert_eq!(card.resolve_marker("audio", &opts).as_deref(), Some("[sound:word.mp3]"));
+        assert_eq!(
+            card.resolve_marker("expression_audio", &opts).as_deref(),
+            Some("[sound:word.mp3]")
+        );
+        assert_eq!(
+            card.resolve_marker("sentence_audio", &opts).as_deref(),
+            Some("[sound:sent.opus]")
+        );
+        assert_eq!(
+            card.resolve_marker("sentence-audio", &opts).as_deref(),
+            Some("[sound:sent.opus]")
+        );
+
+        let mut map = BTreeMap::new();
+        map.insert("SentenceAudio".into(), "sentence_audio".into());
+        assert!(!uses_expression_audio(&map));
+
+        map.insert("Audio".into(), "{audio}".into());
+        assert!(uses_expression_audio(&map));
     }
 }

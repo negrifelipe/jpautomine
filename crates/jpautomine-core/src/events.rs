@@ -19,6 +19,12 @@ pub enum MiningEvent {
         total: usize,
         word: String,
     },
+    ExpressionAudioProgress {
+        current: usize,
+        total: usize,
+        word: String,
+        found_source: Option<String>,
+    },
     NotesUploaded {
         count: usize,
         skipped_duplicates: usize,

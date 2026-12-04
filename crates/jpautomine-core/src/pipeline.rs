@@ -5,7 +5,8 @@ use anyhow::{Context, Result};
 use tokio::sync::mpsc;
 
 use crate::anki::{AnkiClient, AnkiNoteOptions, AnkiNotePayload};
-use crate::card::CardData;
+use crate::audio::{fetch_expression_audio_batch, md5_hex};
+use crate::card::{CardData, uses_expression_audio};
 use crate::config::Config;
 use crate::dictionary::frequency::{extract_frequency_rank, passes_frequency_threshold};
 use crate::dictionary::{DictionaryLookup, DictionaryManager};
@@ -341,6 +342,35 @@ pub async fn export_cards_to_anki_with_deps(
                         .with_context(|| format!("failed to read picture {}", path.display()))?;
                     anki.store_media_file(fname, &bytes).await?;
                     card.set_picture_filename(fname);
+                }
+            }
+        }
+    }
+
+    if config.audio.enabled
+        && uses_expression_audio(&config.field_mapping)
+        && config.audio.sources.iter().any(|s| s.enabled)
+    {
+        let audio_jobs: Vec<(usize, String, String)> = cards
+            .iter()
+            .enumerate()
+            .map(|(id, c)| (id, c.expression.clone(), c.reading.clone()))
+            .collect();
+        let fetched_list =
+            fetch_expression_audio_batch(&audio_jobs, &config.audio, &emitter).await;
+        for (id, fetched) in fetched_list {
+            if let Some(card) = cards.get_mut(id) {
+                if let Some(audio) = fetched {
+                    let hash = &md5_hex(
+                        format!("{}_{}", card.expression, card.reading).as_bytes(),
+                    )[..8];
+                    let fname = format!("jpautomine_word_{hash}.{}", audio.extension);
+                    anki.store_media_file(&fname, &audio.bytes).await?;
+                    card.set_expression_audio_filename(&fname);
+                } else {
+                    emitter
+                        .warn(format!("No expression audio found for '{}'", card.expression))
+                        .await;
                 }
             }
         }
