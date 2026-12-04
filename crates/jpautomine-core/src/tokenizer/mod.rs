@@ -1,3 +1,4 @@
+pub mod download;
 pub mod filter;
 
 use std::path::{Path, PathBuf};
