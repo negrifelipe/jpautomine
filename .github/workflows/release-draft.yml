@@ -1,0 +1,193 @@
+name: Create Release Draft
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (e.g. 0.2.0 or v0.2.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_RELEASE_STRIP: symbols
+
+jobs:
+  prepare:
+    name: Validate version
+    runs-on: ubuntu-latest
+    outputs:
+      semver: ${{ steps.parse.outputs.semver }}
+      tag: ${{ steps.parse.outputs.tag }}
+      is_prerelease: ${{ steps.parse.outputs.is_prerelease }}
+    steps:
+      - name: Parse and validate version
+        id: parse
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          raw="$(printf '%s' "$INPUT_VERSION" | xargs)"
+          semver="${raw#v}"
+
+          if [[ ! "$semver" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid version '$INPUT_VERSION'. Expected semantic version like 0.2.0, v0.2.0, or 0.2.0-rc.1."
+            exit 1
+          fi
+
+          tag="v${semver}"
+          if [[ "$semver" == *-* ]]; then
+            is_prerelease="true"
+          else
+            is_prerelease="false"
+          fi
+
+          echo "semver=${semver}" >> "$GITHUB_OUTPUT"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "is_prerelease=${is_prerelease}" >> "$GITHUB_OUTPUT"
+          echo "Prepared release: tag=${tag}, semver=${semver}, prerelease=${is_prerelease}"
+
+  build:
+    name: Build (${{ matrix.name }})
+    needs: prepare
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x86_64
+            os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            archive: tar.gz
+          - name: windows-x86_64
+            os: windows-2022
+            target: x86_64-pc-windows-msvc
+            archive: zip
+          - name: macos-arm64
+            os: macos-15
+            target: aarch64-apple-darwin
+            archive: tar.gz
+          - name: macos-x86_64
+            os: macos-15-intel
+            target: x86_64-apple-darwin
+            archive: tar.gz
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y \
+            gcc-14 g++-14 cmake pkg-config \
+            libfontconfig1-dev libxkbcommon-dev libwayland-dev \
+            libx11-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libgl-dev libegl-dev
+          echo "CC=gcc-14" >> "$GITHUB_ENV"
+          echo "CXX=g++-14" >> "$GITHUB_ENV"
+          echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=g++-14" >> "$GITHUB_ENV"
+
+      - name: Stamp workspace version
+        shell: bash
+        env:
+          SEMVER: ${{ needs.prepare.outputs.semver }}
+        run: |
+          set -euo pipefail
+          awk -v ver="$SEMVER" '
+            /^\[workspace\.package\]/ { in_ws_pkg = 1; print; next }
+            /^\[/ { in_ws_pkg = 0 }
+            in_ws_pkg && /^version = / { print "version = \"" ver "\""; in_ws_pkg = 0; next }
+            { print }
+          ' Cargo.toml > Cargo.toml.tmp
+          mv Cargo.toml.tmp Cargo.toml
+          grep -q "^version = \"${SEMVER}\"$" Cargo.toml
+          cargo update --workspace --offline
+
+      - name: Build release binaries
+        shell: bash
+        run: cargo build --release --locked -p jpautomine-cli -p jpautomine-ui
+
+      - name: Package Unix archive
+        if: matrix.archive == 'tar.gz'
+        shell: bash
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          pkg_dir="jpautomine-${TAG}-${TARGET}"
+          mkdir -p "staging/${pkg_dir}" artifacts
+          cp target/release/jpautomine "staging/${pkg_dir}/"
+          cp target/release/jpautomine-ui "staging/${pkg_dir}/"
+          cp README.md "staging/${pkg_dir}/"
+          tar -czf "artifacts/${pkg_dir}.tar.gz" -C staging "${pkg_dir}"
+
+      - name: Package Windows archive
+        if: matrix.archive == 'zip'
+        shell: pwsh
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $pkgDir = "jpautomine-$env:TAG-$env:TARGET"
+          New-Item -ItemType Directory -Force -Path "staging\$pkgDir", "artifacts" | Out-Null
+          Copy-Item "target\release\jpautomine.exe" "staging\$pkgDir\"
+          Copy-Item "target\release\jpautomine-ui.exe" "staging\$pkgDir\"
+          Copy-Item "README.md" "staging\$pkgDir\"
+          Compress-Archive -Path "staging\$pkgDir" -DestinationPath "artifacts\$pkgDir.zip" -Force
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.name }}
+          path: artifacts/*
+          if-no-files-found: error
+
+  release:
+    name: Create GitHub Release Draft
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum jpautomine-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create Release Draft
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: jpautomine ${{ needs.prepare.outputs.tag }}
+          draft: true
+          prerelease: ${{ needs.prepare.outputs.is_prerelease == 'true' }}
+          generate_release_notes: true
+          files: dist/*
