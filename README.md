@@ -7,7 +7,7 @@ Automated Japanese sentence mining from video & subtitle files into **Anki** via
 
 ## Features
 
-* **Automated `i+1` Sentence Mining**: Parses `.srt`, `.vtt`, and `.ass` subtitles (or extracts embedded tracks via `ffprobe`/`ffmpeg`), tokenizes with Sudachi morphological analysis, and filters candidates by `i+1` and frequency rank.
+* **Automated `i+1` Sentence Mining**: Parses `.srt`, `.vtt`, and `.ass` subtitles (or extracts embedded tracks via `ffprobe`/`ffmpeg`), applies configurable cleaning & continuation cue-merging filters (`(...)`, `[...]`, `《》`, `♪`, `{...}`, uppercase, `➨` merging, custom regex), tokenizes with Sudachi, and filters candidates by `i+1` and frequency rank.
 * **AnkiConnect Vocabulary Sync**: Reads your known vocabulary directly from selected Anki decks, with optional `-is:new` exclusion for unstudied cards and a custom `ignored.txt` word list.
 * **Full Yomitan Dictionary Support**: Powered by `hoshidicts` for term, frequency, and pitch accent dictionaries, supporting structured-content HTML, compact glossaries, categorized priority ordering, and all standard Yomitan `{marker}` field-mapping tokens.
 * **Concurrent Media Extraction & Batch Pairing**: Extracts sentence audio (`.opus`/`.mp3`) and screenshots (`.webp`) concurrently with FFmpeg, and auto-pairs full season directories of videos and subtitles.
@@ -115,6 +115,10 @@ To enable Yomitan's **Compact glossaries** (` | ` separator instead of `<ul><li>
 compact_glossaries = true
 compact_tags = false
 ```
+
+### Subtitle Cleaning & Continuation Merging (`[subtitles]`)
+
+Customize subtitle cleaning (speaker parentheses, `[...]` brackets, `《》`/`＞` dialogue brackets, `♪` music symbols, `{...}` braces, all-uppercase lines, custom regexes) and automatic merging of continuation cues ending with `➨` / `➡` / `→` in `config.toml` under `[subtitles]` or in **Settings → Subtitles**.
 
 ## Architecture
 

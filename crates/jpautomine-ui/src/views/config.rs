@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use eframe::egui;
 use jpautomine_core::{
     config::{AudioFormat, AudioSourceConfig, AudioSourceKind, Config},
+    subtitles::{SubtitleFormat, filter::validate_custom_regexes, parse_subtitle_str_with_config},
     tokenizer::download::SudachiDictVariant,
 };
 
@@ -15,6 +16,7 @@ use crate::{
 enum ConfigSubTab {
     #[default]
     AnkiAndMapping,
+    Subtitles,
     Audio,
     Filters,
     Glossary,
@@ -35,6 +37,9 @@ pub struct ConfigView {
     new_audio_url: String,
     test_audio_expr: String,
     test_audio_reading: String,
+    custom_regex_text: String,
+    custom_regex_synced: bool,
+    subtitle_preview_input: String,
     pub rerun_wizard_requested: bool,
 }
 
@@ -53,6 +58,9 @@ impl Default for ConfigView {
             new_audio_url: String::new(),
             test_audio_expr: "猫".to_string(),
             test_audio_reading: "ねこ".to_string(),
+            custom_regex_text: String::new(),
+            custom_regex_synced: false,
+            subtitle_preview_input: "1\n00:00:01,000 --> 00:00:03,000\n（くるみ）《あの頃　ニュースは\n１００年に一度の大不況だとか➨\n\n2\n00:00:03,000 --> 00:00:05,500\n世界的金融危機だとか》[拍手]♪\n".to_string(),
             rerun_wizard_requested: false,
         }
     }
@@ -68,10 +76,12 @@ impl ConfigView {
             .map(|p| p.display().to_string())
             .unwrap_or_default();
         self.sudachi_path_synced = true;
+        self.custom_regex_text = state.config.subtitles.custom_regex.join("\n");
+        self.custom_regex_synced = true;
     }
 
     fn ensure_synced(&mut self, state: &AppState) {
-        if !self.sudachi_path_synced {
+        if !self.sudachi_path_synced || !self.custom_regex_synced {
             self.sync_from_config(state);
         }
         if !self.ignored_words_loaded {
@@ -127,6 +137,7 @@ impl ConfigView {
                 ConfigSubTab::AnkiAndMapping,
                 "Anki & Mapping",
             );
+            ui.selectable_value(&mut self.sub_tab, ConfigSubTab::Subtitles, "Subtitles");
             ui.selectable_value(&mut self.sub_tab, ConfigSubTab::Audio, "Audio");
             ui.selectable_value(&mut self.sub_tab, ConfigSubTab::Filters, "Filters");
             ui.selectable_value(&mut self.sub_tab, ConfigSubTab::Glossary, "Glossary");
@@ -145,6 +156,7 @@ impl ConfigView {
             .max_height(avail_height)
             .show(ui, |ui| match self.sub_tab {
                 ConfigSubTab::AnkiAndMapping => self.show_anki_and_mapping(ui, ctx, state),
+                ConfigSubTab::Subtitles => self.show_subtitles(ui, state),
                 ConfigSubTab::Audio => self.show_audio(ui, ctx, state),
                 ConfigSubTab::Filters => self.show_filters(ui, state),
                 ConfigSubTab::Glossary => self.show_glossary(ui, state),
@@ -323,6 +335,117 @@ impl ConfigView {
             &state.dicts,
             &mut self.field_editor,
         );
+    }
+
+    fn show_subtitles(&mut self, ui: &mut egui::Ui, state: &mut AppState) {
+        let sub = &mut state.config.subtitles;
+        ui.strong("Subtitle Cleaning & Cue Merging");
+        ui.add_space(4.0);
+
+        ui.checkbox(
+            &mut sub.remove_parentheses,
+            "Remove speaker names / parenthesized text ( (...) / （...） )",
+        );
+        ui.checkbox(
+            &mut sub.merge_multiline,
+            "Merge multi-line subtitles into one line",
+        );
+        ui.checkbox(
+            &mut sub.remove_square_brackets,
+            "Remove square-bracketed text ( [...] / ［...］ )",
+        );
+        ui.checkbox(
+            &mut sub.remove_dialogue_brackets,
+            "Remove dialogue brackets ( 《》, 〈〉, ≪≫, ＞, ＜, 「」, 『』 )",
+        );
+        ui.checkbox(
+            &mut sub.remove_music_symbols,
+            "Remove music symbols ( ♪, ♫, ♬, ♩ )",
+        );
+        ui.checkbox(
+            &mut sub.skip_music_lines,
+            "Skip lines containing music symbols",
+        );
+        ui.checkbox(
+            &mut sub.remove_curly_braces,
+            "Remove curly-braced text ( {...} / ｛...｝ )",
+        );
+        ui.checkbox(
+            &mut sub.remove_all_uppercase,
+            "Remove all-uppercase text lines",
+        );
+
+        ui.horizontal(|ui| {
+            ui.checkbox(
+                &mut sub.merge_continuation_cues,
+                "Merge continuation subtitles (e.g. ➨, ➡, →)",
+            );
+            ui.label("Max gap (ms):");
+            ui.add_enabled(
+                sub.merge_continuation_cues,
+                egui::DragValue::new(&mut sub.merge_continuation_max_gap_ms)
+                    .range(0..=10_000)
+                    .speed(100),
+            );
+        });
+        ui.checkbox(
+            &mut sub.remove_continuation_symbols,
+            "Remove continuation symbols ( ➨, ➡, →, ... )",
+        );
+
+        ui.add_space(6.0);
+        ui.strong("Custom Regex Filters (one pattern per line):");
+        if ui
+            .add(
+                egui::TextEdit::multiline(&mut self.custom_regex_text)
+                    .desired_rows(4)
+                    .desired_width(f32::INFINITY),
+            )
+            .changed()
+        {
+            sub.custom_regex = self
+                .custom_regex_text
+                .lines()
+                .map(|l| l.trim().to_string())
+                .filter(|l| !l.is_empty())
+                .collect();
+        }
+        if let Err(err) = validate_custom_regexes(&sub.custom_regex) {
+            ui.colored_label(egui::Color32::from_rgb(220, 80, 80), format!("{err:#}"));
+        }
+
+        ui.add_space(8.0);
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.strong("Live Filter Preview (SRT)");
+            ui.add(
+                egui::TextEdit::multiline(&mut self.subtitle_preview_input)
+                    .desired_rows(5)
+                    .desired_width(f32::INFINITY),
+            );
+            ui.add_space(4.0);
+            match parse_subtitle_str_with_config(
+                &self.subtitle_preview_input,
+                SubtitleFormat::Srt,
+                &state.config.subtitles,
+            ) {
+                Ok(lines) if lines.is_empty() => {
+                    ui.weak("(No spoken lines remaining after filters)");
+                }
+                Ok(lines) => {
+                    for line in lines {
+                        ui.label(format!(
+                            "{} --> {} | {}",
+                            format_ms(line.start_ms),
+                            format_ms(line.end_ms),
+                            line.text
+                        ));
+                    }
+                }
+                Err(err) => {
+                    ui.colored_label(egui::Color32::from_rgb(220, 80, 80), format!("{err:#}"));
+                }
+            }
+        });
     }
 
     fn show_audio(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, state: &mut AppState) {
@@ -707,4 +830,13 @@ impl ConfigView {
             self.rerun_wizard_requested = true;
         }
     }
+}
+
+fn format_ms(ms: u64) -> String {
+    let total_secs = ms / 1000;
+    let rem_ms = ms % 1000;
+    let h = total_secs / 3600;
+    let m = (total_secs % 3600) / 60;
+    let s = total_secs % 60;
+    format!("{h:02}:{m:02}:{s:02}.{rem_ms:03}")
 }
