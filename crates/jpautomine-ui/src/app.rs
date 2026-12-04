@@ -1,11 +1,13 @@
 use eframe::egui;
 
 use crate::state::{AppState, AppTab, ThemePreference, UiMessage};
+use crate::views::dictionaries::DictionariesView;
 use crate::views::onboarding::OnboardingView;
 
 pub struct JpAutoMineApp {
     pub state: AppState,
     pub onboarding: OnboardingView,
+    pub dictionaries: DictionariesView,
     initial_refresh_sent: bool,
 }
 
@@ -16,6 +18,7 @@ impl JpAutoMineApp {
         Self {
             state,
             onboarding,
+            dictionaries: DictionariesView::default(),
             initial_refresh_sent: false,
         }
     }
@@ -200,10 +203,14 @@ impl eframe::App for JpAutoMineApp {
                 ui.separator();
             }
             match self.state.active_tab {
-                AppTab::Mine => ui.heading("Mine"),
-                AppTab::Dictionaries => ui.heading("Dictionaries"),
-                AppTab::Config => ui.heading("Settings"),
-            };
+                AppTab::Mine => {
+                    ui.heading("Mine");
+                }
+                AppTab::Dictionaries => self.dictionaries.show(ui, &mut self.state),
+                AppTab::Config => {
+                    ui.heading("Settings");
+                }
+            }
         });
     }
 }
