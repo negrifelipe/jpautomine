@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use eframe::egui;
 use jpautomine_core::{
-    config::{AudioFormat, Config},
+    config::{AudioFormat, AudioSourceConfig, AudioSourceKind, Config},
     tokenizer::download::SudachiDictVariant,
 };
 
@@ -15,13 +15,13 @@ use crate::{
 enum ConfigSubTab {
     #[default]
     AnkiAndMapping,
+    Audio,
     Filters,
     Glossary,
     Media,
     TokenizerAndApp,
 }
 
-#[derive(Default)]
 pub struct ConfigView {
     sub_tab: ConfigSubTab,
     field_editor: FieldMappingEditorState,
@@ -30,7 +30,32 @@ pub struct ConfigView {
     ignored_words_dirty: bool,
     sudachi_path_text: String,
     sudachi_path_synced: bool,
+    new_audio_kind: AudioSourceKind,
+    new_audio_name: String,
+    new_audio_url: String,
+    test_audio_expr: String,
+    test_audio_reading: String,
     pub rerun_wizard_requested: bool,
+}
+
+impl Default for ConfigView {
+    fn default() -> Self {
+        Self {
+            sub_tab: ConfigSubTab::default(),
+            field_editor: FieldMappingEditorState::default(),
+            ignored_words_text: String::new(),
+            ignored_words_loaded: false,
+            ignored_words_dirty: false,
+            sudachi_path_text: String::new(),
+            sudachi_path_synced: false,
+            new_audio_kind: AudioSourceKind::CustomJson,
+            new_audio_name: String::new(),
+            new_audio_url: String::new(),
+            test_audio_expr: "猫".to_string(),
+            test_audio_reading: "ねこ".to_string(),
+            rerun_wizard_requested: false,
+        }
+    }
 }
 
 impl ConfigView {
@@ -102,6 +127,7 @@ impl ConfigView {
                 ConfigSubTab::AnkiAndMapping,
                 "Anki & Mapping",
             );
+            ui.selectable_value(&mut self.sub_tab, ConfigSubTab::Audio, "Audio");
             ui.selectable_value(&mut self.sub_tab, ConfigSubTab::Filters, "Filters");
             ui.selectable_value(&mut self.sub_tab, ConfigSubTab::Glossary, "Glossary");
             ui.selectable_value(&mut self.sub_tab, ConfigSubTab::Media, "Media");
@@ -119,6 +145,7 @@ impl ConfigView {
             .max_height(avail_height)
             .show(ui, |ui| match self.sub_tab {
                 ConfigSubTab::AnkiAndMapping => self.show_anki_and_mapping(ui, ctx, state),
+                ConfigSubTab::Audio => self.show_audio(ui, ctx, state),
                 ConfigSubTab::Filters => self.show_filters(ui, state),
                 ConfigSubTab::Glossary => self.show_glossary(ui, state),
                 ConfigSubTab::Media => self.show_media(ui, state),
@@ -296,6 +323,212 @@ impl ConfigView {
             &state.dicts,
             &mut self.field_editor,
         );
+    }
+
+    fn show_audio(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, state: &mut AppState) {
+        let busy = state.busy_label.is_some();
+        let busy_hint = "Wait for the current operation to finish.";
+
+        ui.checkbox(
+            &mut state.config.audio.enabled,
+            "Enable expression audio ({audio})",
+        );
+        ui.horizontal(|ui| {
+            ui.label("Concurrency:");
+            ui.add(egui::DragValue::new(&mut state.config.audio.concurrency).range(1..=16));
+            ui.label("Timeout (secs):");
+            ui.add(egui::DragValue::new(&mut state.config.audio.timeout_secs).range(2..=60));
+        });
+
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.strong("Audio Sources (tried top-to-bottom)");
+            if ui
+                .add_enabled(
+                    !busy,
+                    egui::Button::new("Add Recommended (Yomitan Defaults)"),
+                )
+                .on_disabled_hover_text(busy_hint)
+                .clicked()
+            {
+                for rec in AudioSourceConfig::recommended() {
+                    if !state.config.audio.sources.iter().any(|s| s.kind == rec.kind) {
+                        state.config.audio.sources.push(rec);
+                    }
+                }
+            }
+        });
+
+        ui.add_space(4.0);
+        if state.config.audio.sources.is_empty() {
+            ui.label("No audio sources configured.");
+        } else {
+            let len = state.config.audio.sources.len();
+            let mut move_op: Option<(usize, isize)> = None;
+            let mut remove_idx: Option<usize> = None;
+
+            egui::Grid::new("cfg_audio_sources_grid")
+                .num_columns(6)
+                .spacing([8.0, 4.0])
+                .striped(true)
+                .show(ui, |ui| {
+                    ui.strong("#");
+                    ui.strong("On");
+                    ui.strong("Name");
+                    ui.strong("Type");
+                    ui.strong("URL");
+                    ui.strong("Actions");
+                    ui.end_row();
+
+                    for (idx, src) in state.config.audio.sources.iter_mut().enumerate() {
+                        ui.label(format!("{}", idx + 1));
+                        ui.add_enabled(!busy, egui::Checkbox::new(&mut src.enabled, ""))
+                            .on_disabled_hover_text(busy_hint);
+                        ui.label(&src.name);
+                        ui.label(src.kind.display_name());
+                        let url_label = src.url.as_deref().unwrap_or("-");
+                        ui.add(egui::Label::new(url_label).truncate())
+                            .on_hover_text(url_label);
+                        ui.horizontal(|ui| {
+                            if ui
+                                .add_enabled(!busy && idx > 0, egui::Button::new("↑").small())
+                                .on_disabled_hover_text(busy_hint)
+                                .clicked()
+                            {
+                                move_op = Some((idx, -1));
+                            }
+                            if ui
+                                .add_enabled(!busy && idx + 1 < len, egui::Button::new("↓").small())
+                                .on_disabled_hover_text(busy_hint)
+                                .clicked()
+                            {
+                                move_op = Some((idx, 1));
+                            }
+                            if ui
+                                .add_enabled(!busy, egui::Button::new("Remove").small())
+                                .on_disabled_hover_text(busy_hint)
+                                .clicked()
+                            {
+                                remove_idx = Some(idx);
+                            }
+                        });
+                        ui.end_row();
+                    }
+                });
+
+            if let Some((idx, delta)) = move_op {
+                let target = (idx as isize + delta) as usize;
+                state.config.audio.sources.swap(idx, target);
+            }
+            if let Some(idx) = remove_idx {
+                state.config.audio.sources.remove(idx);
+            }
+        }
+
+        ui.add_space(8.0);
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.strong("Add Audio Source");
+            ui.horizontal(|ui| {
+                ui.label("Type:");
+                egui::ComboBox::from_id_salt("cfg_new_audio_kind")
+                    .selected_text(self.new_audio_kind.display_name())
+                    .width(200.0)
+                    .show_ui(ui, |ui| {
+                        for kind in [
+                            AudioSourceKind::Jpod101,
+                            AudioSourceKind::Jisho,
+                            AudioSourceKind::LinguaLibre,
+                            AudioSourceKind::Wiktionary,
+                            AudioSourceKind::Custom,
+                            AudioSourceKind::CustomJson,
+                        ] {
+                            ui.selectable_value(
+                                &mut self.new_audio_kind,
+                                kind,
+                                kind.display_name(),
+                            );
+                        }
+                    });
+                ui.label("Name:");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.new_audio_name)
+                        .hint_text(self.new_audio_kind.display_name())
+                        .desired_width(150.0),
+                );
+            });
+
+            if self.new_audio_kind.requires_url() {
+                ui.horizontal(|ui| {
+                    ui.label("URL:");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.new_audio_url)
+                            .hint_text("http://localhost:5050/?term={term}&reading={reading}")
+                            .desired_width(380.0),
+                    );
+                });
+            }
+
+            let can_add = !busy
+                && (!self.new_audio_kind.requires_url()
+                    || !self.new_audio_url.trim().is_empty());
+            if ui
+                .add_enabled(can_add, egui::Button::new("Add Source"))
+                .on_disabled_hover_text(busy_hint)
+                .clicked()
+            {
+                let name = if self.new_audio_name.trim().is_empty() {
+                    self.new_audio_kind.display_name().to_string()
+                } else {
+                    self.new_audio_name.trim().to_string()
+                };
+                let url = if self.new_audio_kind.requires_url() {
+                    Some(self.new_audio_url.trim().to_string())
+                } else {
+                    None
+                };
+                state.config.audio.sources.push(AudioSourceConfig {
+                    name,
+                    kind: self.new_audio_kind,
+                    url,
+                    enabled: true,
+                });
+                self.new_audio_name.clear();
+                self.new_audio_url.clear();
+            }
+        });
+
+        ui.add_space(8.0);
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.strong("Test Audio Lookup");
+            ui.horizontal(|ui| {
+                ui.label("Expression:");
+                ui.add(egui::TextEdit::singleline(&mut self.test_audio_expr).desired_width(100.0));
+                ui.label("Reading:");
+                ui.add(egui::TextEdit::singleline(&mut self.test_audio_reading).desired_width(100.0));
+                if ui
+                    .add_enabled(
+                        !busy && !self.test_audio_expr.trim().is_empty(),
+                        egui::Button::new("Test"),
+                    )
+                    .on_disabled_hover_text(busy_hint)
+                    .clicked()
+                {
+                    state.spawn_audio_test(
+                        ctx,
+                        self.test_audio_expr.trim().to_string(),
+                        self.test_audio_reading.trim().to_string(),
+                    );
+                }
+            });
+            if let Some((is_err, msg)) = &state.audio_test_result {
+                let color = if *is_err {
+                    egui::Color32::from_rgb(220, 80, 80)
+                } else {
+                    egui::Color32::from_rgb(80, 180, 110)
+                };
+                ui.colored_label(color, msg);
+            }
+        });
     }
 
     fn show_filters(&mut self, ui: &mut egui::Ui, state: &mut AppState) {

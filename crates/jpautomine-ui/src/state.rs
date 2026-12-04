@@ -4,6 +4,7 @@ use std::sync::{Arc, mpsc};
 
 use eframe::egui;
 use jpautomine_core::anki::AnkiClient;
+use jpautomine_core::audio::test_expression_audio;
 use jpautomine_core::config::Config;
 use jpautomine_core::dictionary::download::{RecommendedDict, download_and_import_recommended};
 use jpautomine_core::dictionary::{DictionaryCategory, DictionaryManager, InstalledDictionary};
@@ -66,6 +67,7 @@ pub enum UiMessage {
     },
     BatchExportDone,
     BusyLabelUpdate(String),
+    AudioTestFinished(Result<String, String>),
 }
 
 pub struct AppState {
@@ -99,7 +101,8 @@ pub struct AppState {
     // Download / background task state
     pub busy_label: Option<String>,
     pub download_progress: Option<(u64, Option<u64>)>,
-    pub status_banner: Option<(bool, String)>, // (is_error, message)
+    pub status_banner: Option<(bool, String)>,
+    pub audio_test_result: Option<(bool, String)>, // (is_error, message)
 }
 
 impl AppState {
@@ -138,6 +141,7 @@ impl AppState {
             busy_label: None,
             download_progress: None,
             status_banner: None,
+            audio_test_result: None,
         };
         state.refresh_local_status();
         state
@@ -445,6 +449,31 @@ impl AppState {
             drop(ev_tx);
             let _ = forwarder.await;
             let _ = tx.send(UiMessage::BatchExportDone);
+            ctx.request_repaint();
+        });
+    }
+
+    pub fn spawn_audio_test(&mut self, ctx: &egui::Context, expression: String, reading: String) {
+        self.busy_label = Some(format!("Testing expression audio for '{expression}'..."));
+        self.audio_test_result = None;
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        let audio_cfg = self.config.audio.clone();
+
+        self.runtime.spawn(async move {
+            let msg = match test_expression_audio(&audio_cfg, &expression, &reading).await {
+                Ok(Some(audio)) => UiMessage::AudioTestFinished(Ok(format!(
+                    "Matched '{}' ({} bytes, .{})",
+                    audio.source_name,
+                    audio.bytes.len(),
+                    audio.extension
+                ))),
+                Ok(None) => UiMessage::AudioTestFinished(Err(format!(
+                    "No expression audio found for '{expression}' ({reading})."
+                ))),
+                Err(e) => UiMessage::AudioTestFinished(Err(format!("{e:#}"))),
+            };
+            let _ = tx.send(msg);
             ctx.request_repaint();
         });
     }

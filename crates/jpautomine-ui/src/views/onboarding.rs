@@ -1,4 +1,5 @@
 use eframe::egui;
+use jpautomine_core::config::{AudioSourceConfig, AudioSourceKind};
 use jpautomine_core::dictionary::download::RecommendedDict;
 use jpautomine_core::tokenizer::download::SudachiDictVariant;
 
@@ -9,6 +10,7 @@ pub struct OnboardingView {
     pub step: usize,
     pub sudachi_variant: SudachiDictVariant,
     pub selected_recommended: [bool; 5],
+    pub selected_audio_sources: [bool; 4],
     pub known_fields_text: String,
     pub mapping_editor: FieldMappingEditorState,
 }
@@ -19,6 +21,7 @@ impl Default for OnboardingView {
             step: 0,
             sudachi_variant: SudachiDictVariant::Core,
             selected_recommended: [true, true, true, true, true],
+            selected_audio_sources: [true, true, true, true],
             known_fields_text: "Expression, Word, Vocab, Front".to_string(),
             mapping_editor: FieldMappingEditorState::default(),
         }
@@ -28,6 +31,20 @@ impl Default for OnboardingView {
 impl OnboardingView {
     pub fn sync_from_config(&mut self, state: &AppState) {
         self.known_fields_text = state.config.anki.known_word_fields.join(", ");
+        let kinds = [
+            AudioSourceKind::Jpod101,
+            AudioSourceKind::Jisho,
+            AudioSourceKind::LinguaLibre,
+            AudioSourceKind::Wiktionary,
+        ];
+        for (i, kind) in kinds.iter().enumerate() {
+            self.selected_audio_sources[i] = state
+                .config
+                .audio
+                .sources
+                .iter()
+                .any(|s| s.kind == *kind && s.enabled);
+        }
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui, state: &mut AppState) {
@@ -217,6 +234,30 @@ impl OnboardingView {
         });
 
         show_busy_progress(ui, state);
+
+        ui.separator();
+        ui.strong("Expression Audio Sources (Yomitan Defaults)");
+        ui.label("Used when {audio} is mapped in your Anki fields. You can customize or add custom URLs later in Settings -> Audio.");
+        let recommended = AudioSourceConfig::recommended();
+        for (idx, rec) in recommended.iter().enumerate() {
+            if ui
+                .checkbox(&mut self.selected_audio_sources[idx], rec.name.as_str())
+                .changed()
+            {
+                let checked = self.selected_audio_sources[idx];
+                if let Some(existing) = state
+                    .config
+                    .audio
+                    .sources
+                    .iter_mut()
+                    .find(|s| s.kind == rec.kind)
+                {
+                    existing.enabled = checked;
+                } else if checked {
+                    state.config.audio.sources.push(rec.clone());
+                }
+            }
+        }
     }
 
     fn show_step_3_anki(&mut self, ui: &mut egui::Ui, state: &mut AppState) {
@@ -377,6 +418,17 @@ impl OnboardingView {
 
                 ui.strong("Installed dictionaries:");
                 ui.label(format!("{} dictionary(ies)", state.dicts.len()));
+                ui.end_row();
+
+                let enabled_audio = state
+                    .config
+                    .audio
+                    .sources
+                    .iter()
+                    .filter(|s| s.enabled)
+                    .count();
+                ui.strong("Expression audio sources:");
+                ui.label(format!("{enabled_audio} enabled"));
                 ui.end_row();
 
                 ui.strong("Known decks:");

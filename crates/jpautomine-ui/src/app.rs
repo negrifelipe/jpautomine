@@ -136,6 +136,13 @@ impl JpAutoMineApp {
                         self.state.busy_label = Some(label);
                     }
                 }
+                UiMessage::AudioTestFinished(res) => {
+                    self.state.busy_label = None;
+                    self.state.audio_test_result = Some(match res {
+                        Ok(msg) => (false, msg),
+                        Err(err) => (true, err),
+                    });
+                }
             }
         }
     }
@@ -237,6 +244,14 @@ impl eframe::App for JpAutoMineApp {
                             ui.add(
                                 egui::ProgressBar::new((dl as f32 / total as f32).clamp(0.0, 1.0))
                                     .show_percentage(),
+                            );
+                        } else if let Some((cur, total, word)) = &self.mine.audio_progress
+                            && *total > 0
+                        {
+                            let frac = (*cur as f32 / *total as f32).clamp(0.0, 1.0);
+                            ui.add(
+                                egui::ProgressBar::new(frac)
+                                    .text(format!("{cur}/{total} Fetching expression audio: {word}")),
                             );
                         } else if let Some((cur, total, word)) = &self.mine.media_progress
                             && *total > 0

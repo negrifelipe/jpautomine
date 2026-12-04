@@ -30,6 +30,7 @@ pub struct MineView {
     pub preview_rows: Vec<PreviewCandidateRow>,
     pub job_analyses: Vec<Option<AnalysisResult>>,
     pub media_progress: Option<(usize, usize, String)>,
+    pub audio_progress: Option<(usize, usize, String)>,
     pub warnings: Vec<String>,
     pub export_totals: Option<(usize, usize)>,
     pub pending_export_after_preview: bool,
@@ -90,6 +91,14 @@ impl MineView {
                 word,
             } => {
                 self.media_progress = Some((current, total, word));
+            }
+            MiningEvent::ExpressionAudioProgress {
+                current,
+                total,
+                word,
+                ..
+            } => {
+                self.audio_progress = Some((current, total, word));
             }
             MiningEvent::NotesUploaded { .. } => {}
             MiningEvent::Warning { message } => {
@@ -163,6 +172,7 @@ impl MineView {
     pub fn handle_batch_export_done(&mut self, state: &mut AppState) {
         state.busy_label = None;
         self.media_progress = None;
+        self.audio_progress = None;
         if let Some((created, skipped)) = self.export_totals {
             state.status_banner = Some((
                 false,
@@ -193,6 +203,7 @@ impl MineView {
         self.warnings.clear();
         self.export_totals = Some((0, 0));
         self.media_progress = None;
+        self.audio_progress = None;
 
         let mut export_jobs = Vec::new();
         for (idx, job) in self.jobs.iter().enumerate() {

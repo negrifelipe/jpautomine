@@ -67,6 +67,12 @@ jpautomine mine episode01.mkv
 
 # 5. Mine a full season directory (auto-pairs subtitles by stem or episode number)
 jpautomine mine ./season1/ --deck "Japanese::Mining"
+
+# 6. Manage expression audio ({audio}) sources
+jpautomine audio list
+jpautomine audio add-recommended
+jpautomine audio add custom-json --name "Local Audio" --url "http://localhost:5050/?term={term}&reading={reading}"
+jpautomine audio test 猫 ねこ
 ```
 
 ## Configuration (`config.toml`)
@@ -86,6 +92,7 @@ Map your Anki Note Type field names (left) to `jpautomine` `CardData` keys (righ
 * `pitch_accent`
 * `frequency_rank`
 * `sentence_audio`
+* `expression_audio` (or `{audio}`)
 * `picture`
 * `source_filename`
 
