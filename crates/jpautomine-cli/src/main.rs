@@ -9,10 +9,12 @@ use clap::{Parser, Subcommand, ValueEnum};
 use jpautomine_core::anki::AnkiClient;
 use jpautomine_core::audio::test_expression_audio;
 use jpautomine_core::card::VALID_CARD_DATA_KEYS;
-use jpautomine_core::config::{AudioSourceConfig, AudioSourceKind, Config};
+use jpautomine_core::config::{AudioSourceConfig, AudioSourceKind, Config, SubtitleSyncMode};
 use jpautomine_core::dictionary::DictionaryManager;
 use jpautomine_core::dictionary::download::RecommendedDict;
 use jpautomine_core::pipeline::{MineRequest, run_mining_pipeline};
+use jpautomine_core::subtitles::parse_subtitle_file_with_config;
+use jpautomine_core::subtitles::sync::{apply_manual_offset, format_srt, sync_subtitles};
 use jpautomine_core::tokenizer::download::SudachiDictVariant;
 use jpautomine_core::tokenizer::resolve_sudachi_dict_path;
 
@@ -57,7 +59,61 @@ enum Commands {
         /// Preview candidates without running FFmpeg or uploading to Anki
         #[arg(long)]
         dry_run: bool,
+        /// Manual subtitle offset in milliseconds (e.g. --sub-offset -1200)
+        #[arg(long, default_value_t = 0, allow_hyphen_values = true)]
+        sub_offset: i64,
+        /// Override subtitle auto-sync mode
+        #[arg(long, value_enum)]
+        sync: Option<SyncModeArg>,
+        /// Shorthand for --sync auto
+        #[arg(long)]
+        auto_sync: bool,
+        /// Optional external reference subtitle file for alignment
+        #[arg(long)]
+        ref_sub: Option<PathBuf>,
     },
+    /// Synchronize or shift an external subtitle file and write a synced .srt
+    Sync {
+        /// Path to the subtitle file (.srt, .ass, .ssa, .vtt)
+        subtitle: PathBuf,
+        /// Reference video (.mkv, .mp4) or reference subtitle file
+        #[arg(long)]
+        reference: Option<PathBuf>,
+        /// Auto-sync mode
+        #[arg(long, value_enum, default_value_t = SyncModeArg::Auto)]
+        mode: SyncModeArg,
+        /// Manual offset in milliseconds (applied after auto-sync)
+        #[arg(long, default_value_t = 0, allow_hyphen_values = true)]
+        offset: i64,
+        /// Force a single global shift without split alignment
+        #[arg(long)]
+        no_splits: bool,
+        /// Split penalty for alass (higher = fewer splits)
+        #[arg(long, default_value_t = 7.0)]
+        split_penalty: f64,
+        /// Output .srt path (defaults to <stem>.synced.srt)
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum SyncModeArg {
+    Off,
+    Auto,
+    ReferenceSub,
+    Audio,
+}
+
+impl From<SyncModeArg> for SubtitleSyncMode {
+    fn from(v: SyncModeArg) -> Self {
+        match v {
+            SyncModeArg::Off => SubtitleSyncMode::Off,
+            SyncModeArg::Auto => SubtitleSyncMode::Auto,
+            SyncModeArg::ReferenceSub => SubtitleSyncMode::ReferenceSub,
+            SyncModeArg::Audio => SubtitleSyncMode::Audio,
+        }
+    }
 }
 
 #[derive(Debug, Subcommand)]
@@ -315,7 +371,14 @@ async fn main() -> Result<()> {
             sub,
             deck,
             dry_run,
+            sub_offset,
+            sync,
+            auto_sync,
+            ref_sub,
         } => {
+            let sync_mode_override = sync
+                .map(Into::into)
+                .or_else(|| auto_sync.then_some(SubtitleSyncMode::Auto));
             let jobs = batch::discover_mining_jobs(&path, sub.as_deref())?;
             let total_jobs = jobs.len();
             if total_jobs > 1 {
@@ -355,6 +418,9 @@ async fn main() -> Result<()> {
                     subtitle_path,
                     deck_override: deck.clone(),
                     dry_run,
+                    sub_offset_ms: sub_offset,
+                    sync_mode_override,
+                    ref_sub_path: ref_sub.clone(),
                 };
                 let res = run_mining_pipeline(&config, &req, Some(tx)).await;
                 let _ = listener.await;
@@ -383,6 +449,60 @@ async fn main() -> Result<()> {
             if failures > 0 {
                 anyhow::bail!("{failures} episode(s) failed during batch mining");
             }
+        }
+        Commands::Sync {
+            subtitle,
+            reference,
+            mode,
+            offset,
+            no_splits,
+            split_penalty,
+            output,
+        } => {
+            let mut lines = parse_subtitle_file_with_config(&subtitle, &config.subtitles)?;
+            let (video_path, ref_sub_path) = match &reference {
+                Some(p) => {
+                    let ext = p
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .map(|s| s.to_ascii_lowercase())
+                        .unwrap_or_default();
+                    if matches!(ext.as_str(), "srt" | "vtt" | "ass" | "ssa") {
+                        (None, Some(p.as_path()))
+                    } else {
+                        (Some(p.as_path()), None)
+                    }
+                }
+                None => (None, None),
+            };
+            if let Some(report) = sync_subtitles(
+                &mut lines,
+                video_path,
+                ref_sub_path,
+                mode.into(),
+                split_penalty,
+                no_splits,
+            )
+            .await?
+            {
+                println!(
+                    "Synced via {} (median offset: {:+} ms, {} segment(s))",
+                    report.reference, report.median_offset_ms, report.split_count
+                );
+            }
+            if offset != 0 {
+                apply_manual_offset(&mut lines, offset);
+                println!("Applied manual offset: {offset:+} ms");
+            }
+            let out_path = output.unwrap_or_else(|| {
+                let stem = subtitle
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("subtitles");
+                subtitle.with_file_name(format!("{stem}.synced.srt"))
+            });
+            std::fs::write(&out_path, format_srt(&lines))?;
+            println!("Wrote {}", out_path.display());
         }
     }
 
@@ -653,6 +773,33 @@ mod tests {
         assert!(Cli::try_parse_from(["jpautomine", "audio", "disable", "1"]).is_ok());
         assert!(Cli::try_parse_from(["jpautomine", "audio", "move", "2", "up"]).is_ok());
         assert!(Cli::try_parse_from(["jpautomine", "audio", "test", "猫", "ねこ"]).is_ok());
+        assert!(
+            Cli::try_parse_from([
+                "jpautomine",
+                "mine",
+                "--sub-offset",
+                "-1200",
+                "--auto-sync",
+                "--ref-sub",
+                "ref.ass",
+                "ep1.mkv",
+            ])
+            .is_ok()
+        );
+        assert!(
+            Cli::try_parse_from([
+                "jpautomine",
+                "sync",
+                "sub.srt",
+                "--reference",
+                "ep1.mkv",
+                "--offset",
+                "-500",
+                "-o",
+                "out.srt",
+            ])
+            .is_ok()
+        );
         assert!(
             Cli::try_parse_from([
                 "jpautomine",

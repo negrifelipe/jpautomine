@@ -33,6 +33,17 @@ pub fn spawn_progress_listener(
                         "Parsed {line_count} subtitle lines from {source}; loading known words..."
                     ));
                 }
+                MiningEvent::SubtitlesSynced {
+                    reference,
+                    median_offset_ms,
+                    split_count,
+                } => {
+                    spinner.suspend(|| {
+                        println!(
+                            "Synced subtitles via {reference} (median offset: {median_offset_ms:+} ms, {split_count} segment(s))"
+                        );
+                    });
+                }
                 MiningEvent::KnownWordsLoaded { count } => {
                     spinner.set_message(format!(
                         "Loaded {count} known words; filtering candidates..."
