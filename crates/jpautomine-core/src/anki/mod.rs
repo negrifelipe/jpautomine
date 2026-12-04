@@ -1,0 +1,270 @@
+use std::collections::{BTreeMap, HashSet};
+use std::sync::LazyLock;
+
+use anyhow::{Context, Result};
+use regex::Regex;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+static HTML_TAG_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<[^>]+>").unwrap());
+static FURIGANA_BRACKET_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\[[^\]]*\]").unwrap());
+
+#[derive(Debug, Clone)]
+pub struct AnkiClient {
+    http: reqwest::Client,
+    url: String,
+}
+
+#[derive(Debug, Serialize)]
+struct AnkiRequest<'a> {
+    action: &'a str,
+    version: u32,
+    params: Value,
+}
+
+#[derive(Debug, Deserialize)]
+struct AnkiResponse<T> {
+    result: Option<T>,
+    error: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct AnkiNoteInfo {
+    #[serde(rename = "noteId")]
+    pub note_id: i64,
+    #[serde(rename = "modelName")]
+    pub model_name: String,
+    pub fields: BTreeMap<String, AnkiFieldValue>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct AnkiFieldValue {
+    pub value: String,
+    pub order: u32,
+}
+
+impl AnkiClient {
+    pub fn new(url: impl Into<String>) -> Self {
+        Self {
+            http: reqwest::Client::new(),
+            url: url.into(),
+        }
+    }
+
+    pub async fn invoke<T: DeserializeOwned>(&self, action: &str, params: Value) -> Result<T> {
+        let req = AnkiRequest {
+            action,
+            version: 6,
+            params,
+        };
+        let resp = self
+            .http
+            .post(&self.url)
+            .json(&req)
+            .send()
+            .await
+            .with_context(|| {
+                format!(
+                    "failed to connect to AnkiConnect at {} (is Anki running with AnkiConnect?)",
+                    self.url
+                )
+            })?;
+
+        let status = resp.status();
+        let body: AnkiResponse<T> = resp
+            .json()
+            .await
+            .with_context(|| format!("invalid JSON response from AnkiConnect ({status})"))?;
+
+        if let Some(err) = body.error {
+            anyhow::bail!("AnkiConnect error for `{action}`: {err}");
+        }
+
+        body.result
+            .with_context(|| format!("AnkiConnect `{action}` returned null result"))
+    }
+
+    pub async fn version(&self) -> Result<u32> {
+        self.invoke("version", json!({})).await
+    }
+
+    pub async fn deck_names(&self) -> Result<Vec<String>> {
+        self.invoke("deckNames", json!({})).await
+    }
+
+    pub async fn model_names(&self) -> Result<Vec<String>> {
+        self.invoke("modelNames", json!({})).await
+    }
+
+    pub async fn model_field_names(&self, model_name: &str) -> Result<Vec<String>> {
+        self.invoke("modelFieldNames", json!({ "modelName": model_name }))
+            .await
+    }
+
+    pub async fn find_notes(&self, query: &str) -> Result<Vec<i64>> {
+        self.invoke("findNotes", json!({ "query": query })).await
+    }
+
+    pub async fn notes_info(&self, note_ids: &[i64]) -> Result<Vec<AnkiNoteInfo>> {
+        if note_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut all = Vec::with_capacity(note_ids.len());
+        for chunk in note_ids.chunks(500) {
+            let mut batch: Vec<AnkiNoteInfo> =
+                self.invoke("notesInfo", json!({ "notes": chunk })).await?;
+            all.append(&mut batch);
+        }
+        Ok(all)
+    }
+
+    /// Collects all known words from `decks` by inspecting `candidate_fields`
+    /// (falling back to the first field by `order` if none match).
+    pub async fn collect_known_words(
+        &self,
+        decks: &[String],
+        candidate_fields: &[String],
+    ) -> Result<HashSet<String>> {
+        let mut known = HashSet::new();
+        for deck in decks {
+            let escaped = deck.replace('"', "\\\"");
+            let query = format!("deck:\"{escaped}\"");
+            let ids = self.find_notes(&query).await?;
+            let notes = self.notes_info(&ids).await?;
+            for note in notes {
+                if let Some(word) = extract_primary_word(&note, candidate_fields) {
+                    known.insert(word);
+                }
+            }
+        }
+        Ok(known)
+    }
+}
+
+fn extract_primary_word(note: &AnkiNoteInfo, candidate_fields: &[String]) -> Option<String> {
+    for field_name in candidate_fields {
+        if let Some(fv) = note.fields.get(field_name) {
+            let cleaned = clean_anki_field_word(&fv.value);
+            if !cleaned.is_empty() {
+                return Some(cleaned);
+            }
+        }
+    }
+
+    note.fields
+        .values()
+        .min_by_key(|fv| fv.order)
+        .map(|fv| clean_anki_field_word(&fv.value))
+        .filter(|s| !s.is_empty())
+}
+
+pub(crate) fn clean_anki_field_word(raw: &str) -> String {
+    let no_html = HTML_TAG_RE.replace_all(raw, "");
+    let no_furi = FURIGANA_BRACKET_RE.replace_all(&no_html, "");
+    no_furi.trim().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    async fn spawn_mock_anki<F>(handler: F) -> String
+    where
+        F: Fn(&str, &Value) -> Value + Send + Sync + 'static,
+    {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = vec![0u8; 65536];
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                if n == 0 {
+                    continue;
+                }
+                let req_str = String::from_utf8_lossy(&buf[..n]);
+                let body_str = req_str.split("\r\n\r\n").nth(1).unwrap_or("{}");
+                let req_json: Value = serde_json::from_str(body_str).unwrap_or(json!({}));
+                let action = req_json["action"].as_str().unwrap_or("");
+                let params = &req_json["params"];
+                let resp_json = handler(action, params);
+                let resp_body = resp_json.to_string();
+                let http_resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    resp_body.len(),
+                    resp_body
+                );
+                let _ = socket.write_all(http_resp.as_bytes()).await;
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    #[tokio::test]
+    async fn reads_decks_models_fields_and_known_words() {
+        let url = spawn_mock_anki(|action, params| match action {
+            "deckNames" => json!({"result": ["Japanese", "Japanese::Mining"], "error": null}),
+            "modelNames" => json!({"result": ["Lapis", "Basic"], "error": null}),
+            "modelFieldNames" => {
+                assert_eq!(params["modelName"], "Lapis");
+                json!({"result": ["Expression", "Reading", "Sentence"], "error": null})
+            }
+            "findNotes" => json!({"result": [101, 102], "error": null}),
+            "notesInfo" => json!({
+                "result": [
+                    {
+                        "noteId": 101,
+                        "modelName": "Lapis",
+                        "fields": {
+                            "Expression": {"value": "<b>食べる</b>[たべる]", "order": 0}
+                        }
+                    },
+                    {
+                        "noteId": 102,
+                        "modelName": "Lapis",
+                        "fields": {
+                            "CustomFirst": {"value": " 猫 ", "order": 0}
+                        }
+                    }
+                ],
+                "error": null
+            }),
+            _ => json!({"result": null, "error": "unknown action"}),
+        })
+        .await;
+
+        let client = AnkiClient::new(url);
+        assert_eq!(
+            client.deck_names().await.unwrap(),
+            vec!["Japanese", "Japanese::Mining"]
+        );
+        assert_eq!(client.model_names().await.unwrap(), vec!["Lapis", "Basic"]);
+        assert_eq!(
+            client.model_field_names("Lapis").await.unwrap(),
+            vec!["Expression", "Reading", "Sentence"]
+        );
+
+        let known = client
+            .collect_known_words(&["Japanese".into()], &["Expression".into()])
+            .await
+            .unwrap();
+        assert!(known.contains("食べる"));
+        assert!(known.contains("猫"));
+        assert_eq!(known.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn surfaces_ankiconnect_error() {
+        let url = spawn_mock_anki(|_, _| json!({"result": null, "error": "model was not found"}))
+            .await;
+        let client = AnkiClient::new(url);
+        let err = client.model_field_names("Missing").await.unwrap_err();
+        assert!(err.to_string().contains("model was not found"));
+    }
+}
