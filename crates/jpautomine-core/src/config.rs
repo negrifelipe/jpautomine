@@ -1,0 +1,302 @@
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+use directories::BaseDirs;
+use serde::{Deserialize, Serialize};
+
+/// Top-level configuration for `jpautomine`.
+///
+/// Passed by reference into the core pipeline so `jpautomine-core` never
+/// depends on disk I/O directly.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Config {
+    pub anki: AnkiConfig,
+    pub filters: FilterConfig,
+    pub tokenizer: TokenizerConfig,
+    pub media: MediaConfig,
+    /// Maps **Anki Note Type field name -> `CardData` key**.
+    pub field_mapping: BTreeMap<String, String>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            anki: AnkiConfig::default(),
+            filters: FilterConfig::default(),
+            tokenizer: TokenizerConfig::default(),
+            media: MediaConfig::default(),
+            field_mapping: default_field_mapping(),
+        }
+    }
+}
+
+fn default_field_mapping() -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
+    map.insert("Expression".into(), "expression".into());
+    map.insert("Reading".into(), "reading".into());
+    map.insert("Sentence".into(), "sentence_highlighted".into());
+    map.insert("MainDefinition".into(), "glossary_first".into());
+    map.insert("Glossary".into(), "glossary_all".into());
+    map.insert("PitchPosition".into(), "pitch_accent".into());
+    map.insert("FreqSort".into(), "frequency_rank".into());
+    map.insert("SentenceAudio".into(), "sentence_audio".into());
+    map.insert("Picture".into(), "picture".into());
+    map.insert("MiscInfo".into(), "source_filename".into());
+    map
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct AnkiConfig {
+    pub url: String,
+    pub target_deck: String,
+    pub known_decks: Vec<String>,
+    pub known_word_fields: Vec<String>,
+    pub note_type: String,
+    pub tags: Vec<String>,
+    pub allow_duplicate: bool,
+}
+
+impl Default for AnkiConfig {
+    fn default() -> Self {
+        Self {
+            url: "http://127.0.0.1:8765".into(),
+            target_deck: "Japanese::Mining".into(),
+            known_decks: vec!["Japanese".into()],
+            known_word_fields: vec![
+                "Expression".into(),
+                "Word".into(),
+                "Vocab".into(),
+                "Front".into(),
+            ],
+            note_type: "Lapis".into(),
+            tags: vec!["jpautomine".into()],
+            allow_duplicate: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct FilterConfig {
+    pub only_i_plus_one: bool,
+    pub exclude_proper_nouns: bool,
+    pub max_frequency_rank: Option<u32>,
+    pub frequency_dictionary: Option<String>,
+    pub min_sentence_chars: usize,
+    pub max_sentence_chars: usize,
+    pub ignored_words_path: Option<PathBuf>,
+}
+
+impl Default for FilterConfig {
+    fn default() -> Self {
+        Self {
+            only_i_plus_one: true,
+            exclude_proper_nouns: true,
+            max_frequency_rank: Some(20_000),
+            frequency_dictionary: None,
+            min_sentence_chars: 2,
+            max_sentence_chars: 120,
+            ignored_words_path: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct TokenizerConfig {
+    pub sudachi_dict_path: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum AudioFormat {
+    #[default]
+    Opus,
+    Mp3,
+}
+
+impl AudioFormat {
+    pub fn extension(self) -> &'static str {
+        match self {
+            AudioFormat::Opus => "opus",
+            AudioFormat::Mp3 => "mp3",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct MediaConfig {
+    pub audio_format: AudioFormat,
+    pub audio_bitrate: String,
+    pub audio_padding_ms: u64,
+    pub screenshot_height: u32,
+    pub screenshot_quality: u8,
+    pub concurrency: usize,
+    pub extract_audio: bool,
+    pub extract_picture: bool,
+}
+
+impl Default for MediaConfig {
+    fn default() -> Self {
+        Self {
+            audio_format: AudioFormat::Opus,
+            audio_bitrate: "64k".into(),
+            audio_padding_ms: 300,
+            screenshot_height: 480,
+            screenshot_quality: 80,
+            concurrency: 4,
+            extract_audio: true,
+            extract_picture: true,
+        }
+    }
+}
+
+impl Config {
+    /// Returns the configuration directory (`~/.config/jpautomine` on Unix,
+    /// `AppData\Roaming\jpautomine` on Windows, or `JPAUTOMINE_CONFIG_DIR` if set).
+    pub fn config_dir() -> Result<PathBuf> {
+        if let Some(override_dir) = std::env::var_os("JPAUTOMINE_CONFIG_DIR") {
+            return Ok(PathBuf::from(override_dir));
+        }
+        #[cfg(unix)]
+        {
+            if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {
+                return Ok(PathBuf::from(xdg).join("jpautomine"));
+            }
+            let base = BaseDirs::new().context("could not determine user home directory")?;
+            return Ok(base.home_dir().join(".config").join("jpautomine"));
+        }
+        #[cfg(not(unix))]
+        {
+            let base = BaseDirs::new().context("could not determine user config directory")?;
+            Ok(base.config_dir().join("jpautomine"))
+        }
+    }
+
+    /// Returns the data directory (`~/.local/share/jpautomine` on Unix,
+    /// `AppData\Local\jpautomine` on Windows, or `JPAUTOMINE_DATA_DIR` if set).
+    pub fn data_dir() -> Result<PathBuf> {
+        if let Some(override_dir) = std::env::var_os("JPAUTOMINE_DATA_DIR") {
+            return Ok(PathBuf::from(override_dir));
+        }
+        #[cfg(unix)]
+        {
+            if let Some(xdg) = std::env::var_os("XDG_DATA_HOME") {
+                return Ok(PathBuf::from(xdg).join("jpautomine"));
+            }
+            let base = BaseDirs::new().context("could not determine user home directory")?;
+            return Ok(base.home_dir().join(".local").join("share").join("jpautomine"));
+        }
+        #[cfg(not(unix))]
+        {
+            let base = BaseDirs::new().context("could not determine user data directory")?;
+            Ok(base.data_local_dir().join("jpautomine"))
+        }
+    }
+
+    pub fn default_path() -> Result<PathBuf> {
+        Ok(Self::config_dir()?.join("config.toml"))
+    }
+
+    pub fn dicts_dir() -> Result<PathBuf> {
+        Ok(Self::data_dir()?.join("dicts"))
+    }
+
+    pub fn ignored_words_path(&self) -> Result<PathBuf> {
+        match &self.filters.ignored_words_path {
+            Some(p) => Ok(p.clone()),
+            None => Ok(Self::config_dir()?.join("ignored.txt")),
+        }
+    }
+
+    /// Loads `config.toml` from the default location, creating it with defaults if missing.
+    pub fn load_default() -> Result<Self> {
+        let path = Self::default_path()?;
+        Self::load_or_create(&path)
+    }
+
+    /// Saves this `Config` to the default `config.toml` location.
+    pub fn save_default(&self) -> Result<()> {
+        let path = Self::default_path()?;
+        self.save_to(&path)
+    }
+
+    /// Loads a `Config` from `path`, or writes and returns `Config::default()` if `path` does not exist.
+    pub fn load_or_create(path: &Path) -> Result<Self> {
+        if !path.exists() {
+            let cfg = Self::default();
+            cfg.save_to(path)?;
+            return Ok(cfg);
+        }
+        Self::load_from(path)
+    }
+
+    pub fn load_from(path: &Path) -> Result<Self> {
+        let raw = fs::read_to_string(path)
+            .with_context(|| format!("failed to read config at {}", path.display()))?;
+        let cfg: Self = toml::from_str(&raw)
+            .with_context(|| format!("failed to parse TOML config at {}", path.display()))?;
+        Ok(cfg)
+    }
+
+    pub fn save_to(&self, path: &Path) -> Result<()> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).with_context(|| {
+                format!("failed to create config directory {}", parent.display())
+            })?;
+        }
+        let serialized =
+            toml::to_string_pretty(self).context("failed to serialize config to TOML")?;
+        fs::write(path, serialized)
+            .with_context(|| format!("failed to write config to {}", path.display()))?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn load_or_create_generates_default_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("nested").join("config.toml");
+        assert!(!path.exists());
+
+        let cfg = Config::load_or_create(&path).unwrap();
+        assert!(path.exists());
+        assert_eq!(cfg, Config::default());
+
+        let reloaded = Config::load_from(&path).unwrap();
+        assert_eq!(reloaded, cfg);
+    }
+
+    #[test]
+    fn partial_toml_uses_defaults_for_missing_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        fs::write(
+            &path,
+            r#"
+[anki]
+target_deck = "Anime::Subs"
+
+[filters]
+only_i_plus_one = false
+"#,
+        )
+        .unwrap();
+
+        let cfg = Config::load_from(&path).unwrap();
+        assert_eq!(cfg.anki.target_deck, "Anime::Subs");
+        assert_eq!(cfg.anki.url, "http://127.0.0.1:8765");
+        assert!(!cfg.filters.only_i_plus_one);
+        assert_eq!(cfg.filters.max_frequency_rank, Some(20_000));
+        assert_eq!(cfg.media.audio_format, AudioFormat::Opus);
+    }
+}
