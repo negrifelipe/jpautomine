@@ -47,25 +47,50 @@ impl OnboardingView {
             });
 
         ui.separator();
+        let busy = state.busy_label.is_some();
+        let busy_hint = "Please wait for the download to finish before continuing.";
         ui.horizontal(|ui| {
-            if self.step > 0 && ui.button("Back").clicked() {
+            if self.step > 0
+                && ui
+                    .add_enabled(!busy, egui::Button::new("Back"))
+                    .on_disabled_hover_text(busy_hint)
+                    .clicked()
+            {
                 self.step -= 1;
             }
-            if ui.button("Skip Wizard").clicked() {
+            if ui
+                .add_enabled(!busy, egui::Button::new("Skip Wizard"))
+                .on_disabled_hover_text(busy_hint)
+                .clicked()
+            {
                 state.config.onboarding_completed = true;
                 state.save_config();
                 state.show_onboarding = false;
                 state.active_tab = AppTab::Mine;
             }
+            if busy {
+                ui.colored_label(
+                    egui::Color32::from_rgb(220, 175, 80),
+                    "Please wait for the download to finish before leaving this step.",
+                );
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if self.step < 4 {
-                    if ui.button("Next →").clicked() {
+                    if ui
+                        .add_enabled(!busy, egui::Button::new("Next →"))
+                        .on_disabled_hover_text(busy_hint)
+                        .clicked()
+                    {
                         if self.step == 2 {
                             apply_known_fields_text(&self.known_fields_text, state);
                         }
                         self.step += 1;
                     }
-                } else if ui.button("Save & Start Mining").clicked() {
+                } else if ui
+                    .add_enabled(!busy, egui::Button::new("Save & Start Mining"))
+                    .on_disabled_hover_text(busy_hint)
+                    .clicked()
+                {
                     apply_known_fields_text(&self.known_fields_text, state);
                     state.config.onboarding_completed = true;
                     state.save_config();
