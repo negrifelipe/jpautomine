@@ -27,3 +27,4 @@ tempfile = "3"
 clap = { version = "4", features = ["derive"] }
 indicatif = "0.17"
 comfy-table = "7"
+sudachi = { git = "https://github.com/WorksApplications/sudachi.rs.git", branch = "develop" }
