@@ -1,3 +1,4 @@
+pub mod download;
 pub mod frequency;
 pub mod structured_content;
 
