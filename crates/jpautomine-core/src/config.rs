@@ -98,6 +98,7 @@ impl Default for AnkiConfig {
 pub struct FilterConfig {
     pub only_i_plus_one: bool,
     pub exclude_proper_nouns: bool,
+    pub skip_kana_only: bool,
     pub max_frequency_rank: Option<u32>,
     pub frequency_dictionary: Option<String>,
     pub min_sentence_chars: usize,
@@ -110,6 +111,7 @@ impl Default for FilterConfig {
         Self {
             only_i_plus_one: true,
             exclude_proper_nouns: true,
+            skip_kana_only: false,
             max_frequency_rank: Some(20_000),
             frequency_dictionary: None,
             min_sentence_chars: 2,

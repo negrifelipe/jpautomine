@@ -718,6 +718,11 @@ impl ConfigView {
             &mut state.config.filters.exclude_proper_nouns,
             "Exclude proper nouns",
         );
+        ui.checkbox(
+            &mut state.config.filters.skip_kana_only,
+            "Skip kana-only words (hiragana / katakana only)",
+        )
+        .on_hover_text("Skips target words written only in hiragana or katakana (e.g. filler words, interjections, and onomatopoeia).");
 
         ui.add_space(4.0);
         ui.horizontal(|ui| {

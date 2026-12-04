@@ -34,6 +34,17 @@ pub fn load_ignored_words(path: &Path) -> Result<HashSet<String>> {
     Ok(set)
 }
 
+/// Returns `true` if `text` is non-empty and consists solely of hiragana, katakana, or `ー`.
+pub fn is_kana_only(text: &str) -> bool {
+    !text.is_empty()
+        && text.chars().all(|c| {
+            ('\u{3040}'..='\u{309F}').contains(&c)
+                || ('\u{30A0}'..='\u{30FF}').contains(&c)
+                || c == '\u{30FC}'
+                || ('\u{FF65}'..='\u{FF9F}').contains(&c)
+        })
+}
+
 fn is_token_known(
     token: &Token,
     known_words: &HashSet<String>,
@@ -96,6 +107,11 @@ pub fn select_candidates(
                 continue;
             }
             if let Some(target_token) = unique_unknowns.remove(&lemma) {
+                if filters.skip_kana_only
+                    && (is_kana_only(&target_token.surface) || is_kana_only(&target_token.lemma))
+                {
+                    continue;
+                }
                 seen_lemmas.insert(lemma);
                 let sentence_highlighted = highlight_token_in_sentence(&line.text, &target_token);
                 candidates.push(MiningCandidate {
@@ -209,5 +225,42 @@ mod tests {
         let res = select_candidates(&lines, &tokenizer, &known, &ignored, &filters).unwrap();
         assert_eq!(res.len(), 1);
         assert_eq!(res[0].target_token.lemma, "魚");
+    }
+
+    #[test]
+    fn skips_kana_only_words_when_enabled() {
+        let mut map = HashMap::new();
+        map.insert("やる～！".into(), vec![tok("やる", "やる", "動詞")]);
+        map.insert("ただいま".into(), vec![tok("ただいま", "只今", "名詞")]);
+        map.insert("カタカナ".into(), vec![tok("カタカナ", "カタカナ", "名詞")]);
+        map.insert("文化祭！".into(), vec![tok("文化祭", "文化祭", "名詞")]);
+        map.insert(
+            "集められなかった".into(),
+            vec![tok("集め", "集める", "動詞")],
+        );
+
+        let tokenizer = MockTokenizer { map };
+        let known = HashSet::new();
+        let ignored = HashSet::new();
+        let lines = vec![
+            line(0, "やる～！"),
+            line(1, "ただいま"),
+            line(2, "カタカナ"),
+            line(3, "文化祭！"),
+            line(4, "集められなかった"),
+        ];
+
+        let mut filters = FilterConfig::default();
+        filters.skip_kana_only = true;
+        let filtered = select_candidates(&lines, &tokenizer, &known, &ignored, &filters).unwrap();
+        let lemmas: Vec<&str> = filtered
+            .iter()
+            .map(|c| c.target_token.lemma.as_str())
+            .collect();
+        assert_eq!(lemmas, vec!["文化祭", "集める"]);
+
+        filters.skip_kana_only = false;
+        let unfiltered = select_candidates(&lines, &tokenizer, &known, &ignored, &filters).unwrap();
+        assert_eq!(unfiltered.len(), 5);
     }
 }
