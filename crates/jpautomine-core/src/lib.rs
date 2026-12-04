@@ -5,5 +5,6 @@ pub mod dictionary;
 pub mod events;
 pub mod filter;
 pub mod media;
+pub mod pipeline;
 pub mod subtitles;
 pub mod tokenizer;

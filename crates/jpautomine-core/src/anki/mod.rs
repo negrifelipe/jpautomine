@@ -2,10 +2,14 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::LazyLock;
 
 use anyhow::{Context, Result};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use regex::Regex;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+use crate::card::VALID_CARD_DATA_KEYS;
 
 static HTML_TAG_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<[^>]+>").unwrap());
 static FURIGANA_BRACKET_RE: LazyLock<Regex> =
@@ -43,6 +47,23 @@ pub struct AnkiNoteInfo {
 pub struct AnkiFieldValue {
     pub value: String,
     pub order: u32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AnkiNoteOptions {
+    #[serde(rename = "allowDuplicate")]
+    pub allow_duplicate: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AnkiNotePayload {
+    #[serde(rename = "deckName")]
+    pub deck_name: String,
+    #[serde(rename = "modelName")]
+    pub model_name: String,
+    pub fields: BTreeMap<String, String>,
+    pub options: AnkiNoteOptions,
+    pub tags: Vec<String>,
 }
 
 impl AnkiClient {
@@ -140,6 +161,55 @@ impl AnkiClient {
             }
         }
         Ok(known)
+    }
+
+    pub async fn validate_field_mapping(
+        &self,
+        note_type: &str,
+        mapping: &BTreeMap<String, String>,
+    ) -> Result<()> {
+        let model_fields = self.model_field_names(note_type).await?;
+        let mut invalid_anki = Vec::new();
+        let mut invalid_keys = Vec::new();
+
+        for (anki_field, card_key) in mapping {
+            let trimmed = card_key.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if !model_fields.iter().any(|f| f == anki_field) {
+                invalid_anki.push(anki_field.clone());
+            }
+            if !VALID_CARD_DATA_KEYS.contains(&trimmed) {
+                invalid_keys.push(format!("{anki_field} -> {trimmed}"));
+            }
+        }
+
+        if !invalid_anki.is_empty() || !invalid_keys.is_empty() {
+            anyhow::bail!(
+                "invalid [field_mapping] for Note Type `{note_type}`: unknown Anki fields={invalid_anki:?}, unknown CardData keys={invalid_keys:?}. Available Anki fields: {model_fields:?}"
+            );
+        }
+        Ok(())
+    }
+
+    pub async fn store_media_file(&self, filename: &str, bytes: &[u8]) -> Result<String> {
+        let data = BASE64.encode(bytes);
+        self.invoke(
+            "storeMediaFile",
+            json!({
+                "filename": filename,
+                "data": data,
+            }),
+        )
+        .await
+    }
+
+    pub async fn add_notes(&self, notes: &[AnkiNotePayload]) -> Result<Vec<Option<i64>>> {
+        if notes.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.invoke("addNotes", json!({ "notes": notes })).await
     }
 }
 

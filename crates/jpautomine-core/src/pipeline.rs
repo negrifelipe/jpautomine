@@ -1,0 +1,421 @@
+use std::collections::HashSet;
+use std::path::PathBuf;
+
+use anyhow::{Context, Result};
+use tokio::sync::mpsc;
+
+use crate::anki::{AnkiClient, AnkiNoteOptions, AnkiNotePayload};
+use crate::card::CardData;
+use crate::config::Config;
+use crate::dictionary::frequency::{extract_frequency_rank, passes_frequency_threshold};
+use crate::dictionary::{DictionaryLookup, DictionaryManager};
+use crate::events::{EventEmitter, MiningEvent};
+use crate::filter::{load_ignored_words, select_candidates};
+use crate::media::{MediaJob, extract_media_batch, sanitize_filename_stem};
+use crate::subtitles::extract::extract_embedded_subtitles;
+use crate::subtitles::parse_subtitle_file;
+use crate::tokenizer::{SudachiTokenizer, Tokenizer};
+
+#[derive(Debug, Clone)]
+pub struct MineRequest {
+    pub video_path: Option<PathBuf>,
+    pub subtitle_path: Option<PathBuf>,
+    pub deck_override: Option<String>,
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct MineSummary {
+    pub source_name: String,
+    pub subtitle_lines: usize,
+    pub candidates: Vec<CardData>,
+    pub notes_created: usize,
+    pub notes_skipped: usize,
+}
+
+pub async fn run_mining_pipeline(
+    config: &Config,
+    req: &MineRequest,
+    events: Option<mpsc::Sender<MiningEvent>>,
+) -> Result<MineSummary> {
+    let anki = AnkiClient::new(&config.anki.url);
+    let tokenizer = SudachiTokenizer::from_config(config)?;
+    let dict_mgr = DictionaryManager::open_default()?;
+    let dict = dict_mgr.load_engine()?;
+    run_mining_pipeline_with_deps(config, req, &anki, &tokenizer, &dict, events).await
+}
+
+pub async fn run_mining_pipeline_with_deps(
+    config: &Config,
+    req: &MineRequest,
+    anki: &AnkiClient,
+    tokenizer: &dyn Tokenizer,
+    dict: &dyn DictionaryLookup,
+    events: Option<mpsc::Sender<MiningEvent>>,
+) -> Result<MineSummary> {
+    let emitter = EventEmitter::new(events);
+
+    let source_path = req
+        .video_path
+        .as_ref()
+        .or(req.subtitle_path.as_ref())
+        .context("neither video_path nor subtitle_path was provided")?;
+    let source_name = source_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("unknown")
+        .to_string();
+    let source_stem = source_path
+        .file_stem()
+        .and_then(|n| n.to_str())
+        .unwrap_or("episode")
+        .to_string();
+
+    let lines = match &req.subtitle_path {
+        Some(sub_path) => parse_subtitle_file(sub_path)?,
+        None => {
+            let video_path = req
+                .video_path
+                .as_ref()
+                .context("video_path required when subtitle_path is omitted")?;
+            extract_embedded_subtitles(video_path).await?
+        }
+    };
+    let subtitle_lines = lines.len();
+    emitter
+        .emit(MiningEvent::SubtitlesParsed {
+            source: source_name.clone(),
+            line_count: subtitle_lines,
+        })
+        .await;
+
+    let target_deck = req
+        .deck_override
+        .clone()
+        .unwrap_or_else(|| config.anki.target_deck.clone());
+
+    let decks_to_query = if config.anki.known_decks.is_empty() {
+        vec![target_deck.clone()]
+    } else {
+        config.anki.known_decks.clone()
+    };
+
+    let known_words = match anki
+        .collect_known_words(&decks_to_query, &config.anki.known_word_fields)
+        .await
+    {
+        Ok(set) => set,
+        Err(err) if req.dry_run => {
+            emitter
+                .warn(format!(
+                    "AnkiConnect unavailable during --dry-run ({err}); treating all words as unknown"
+                ))
+                .await;
+            HashSet::new()
+        }
+        Err(err) => return Err(err),
+    };
+
+    emitter
+        .emit(MiningEvent::KnownWordsLoaded {
+            count: known_words.len(),
+        })
+        .await;
+
+    let ignored_path = config.ignored_words_path()?;
+    let ignored_words = load_ignored_words(&ignored_path)?;
+
+    let candidates = select_candidates(
+        &lines,
+        tokenizer,
+        &known_words,
+        &ignored_words,
+        &config.filters,
+    )?;
+
+    if !dict.has_frequency_dicts() && config.filters.max_frequency_rank.is_some() {
+        emitter
+            .warn("no frequency dictionary loaded; skipping max_frequency_rank filter")
+            .await;
+    }
+
+    let mut cards = Vec::new();
+    for cand in &candidates {
+        let entry = dict.lookup(
+            &cand.target_token.lemma,
+            Some(&cand.target_token.reading_hiragana),
+        )?;
+        let freq_rank = entry
+            .as_ref()
+            .and_then(|e| extract_frequency_rank(e, config.filters.frequency_dictionary.as_deref()));
+
+        if !passes_frequency_threshold(
+            freq_rank,
+            config.filters.max_frequency_rank,
+            dict.has_frequency_dicts(),
+        ) {
+            continue;
+        }
+
+        cards.push(CardData::from_lookup(
+            cand,
+            entry.as_ref(),
+            freq_rank,
+            &source_name,
+        ));
+    }
+
+    emitter
+        .emit(MiningEvent::CandidatesFiltered {
+            total_lines: subtitle_lines,
+            candidate_count: candidates.len(),
+            after_frequency_count: cards.len(),
+        })
+        .await;
+
+    if req.dry_run || cards.is_empty() {
+        return Ok(MineSummary {
+            source_name,
+            subtitle_lines,
+            candidates: cards,
+            notes_created: 0,
+            notes_skipped: 0,
+        });
+    }
+
+    // Fail fast before running FFmpeg if [field_mapping] is invalid.
+    anki.validate_field_mapping(&config.anki.note_type, &config.field_mapping)
+        .await?;
+
+    if let Some(video_path) = &req.video_path {
+        let temp_dir = tempfile::tempdir().context("failed to create temp dir for media")?;
+        let jobs: Vec<MediaJob> = cards
+            .iter()
+            .enumerate()
+            .map(|(id, c)| MediaJob {
+                id,
+                word: c.expression.clone(),
+                start_ms: c.start_ms,
+                end_ms: c.end_ms,
+            })
+            .collect();
+
+        let outputs = extract_media_batch(
+            video_path,
+            &source_stem,
+            &jobs,
+            &config.media,
+            temp_dir.path(),
+            &emitter,
+        )
+        .await?;
+
+        for out in outputs {
+            if let Some(card) = cards.get_mut(out.id) {
+                if let (Some(path), Some(fname)) = (&out.audio_path, &out.audio_filename) {
+                    let bytes = std::fs::read(path)
+                        .with_context(|| format!("failed to read audio {}", path.display()))?;
+                    anki.store_media_file(fname, &bytes).await?;
+                    card.set_audio_filename(fname);
+                }
+                if let (Some(path), Some(fname)) = (&out.picture_path, &out.picture_filename) {
+                    let bytes = std::fs::read(path)
+                        .with_context(|| format!("failed to read picture {}", path.display()))?;
+                    anki.store_media_file(fname, &bytes).await?;
+                    card.set_picture_filename(fname);
+                }
+            }
+        }
+    }
+
+    let mut tags = config.anki.tags.clone();
+    tags.push(format!("jpautomine::{}", sanitize_filename_stem(&source_name)));
+
+    let payloads: Vec<AnkiNotePayload> = cards
+        .iter()
+        .map(|card| AnkiNotePayload {
+            deck_name: target_deck.clone(),
+            model_name: config.anki.note_type.clone(),
+            fields: card.resolve_anki_fields(&config.field_mapping),
+            options: AnkiNoteOptions {
+                allow_duplicate: config.anki.allow_duplicate,
+            },
+            tags: tags.clone(),
+        })
+        .collect();
+
+    let results = anki.add_notes(&payloads).await?;
+    let notes_created = results.iter().filter(|r| r.is_some()).count();
+    let notes_skipped = results.len().saturating_sub(notes_created);
+
+    emitter
+        .emit(MiningEvent::NotesUploaded {
+            count: notes_created,
+            skipped_duplicates: notes_skipped,
+        })
+        .await;
+
+    Ok(MineSummary {
+        source_name,
+        subtitle_lines,
+        candidates: cards,
+        notes_created,
+        notes_skipped,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dictionary::{DictionaryEntry, GlossaryItem};
+    use crate::tokenizer::Token;
+    use serde_json::{Value, json};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    struct StubTokenizer;
+    impl Tokenizer for StubTokenizer {
+        fn tokenize(&self, _text: &str) -> Result<Vec<Token>> {
+            Ok(vec![Token {
+                surface: "猫".into(),
+                lemma: "猫".into(),
+                normalized_form: "猫".into(),
+                reading_katakana: "ネコ".into(),
+                reading_hiragana: "ねこ".into(),
+                pos: vec!["名詞".into()],
+                char_start: 0,
+                char_end: 1,
+                byte_start: 0,
+                byte_end: 3,
+            }])
+        }
+    }
+
+    struct StubDict;
+    impl DictionaryLookup for StubDict {
+        fn lookup(&self, lemma: &str, _reading: Option<&str>) -> Result<Option<DictionaryEntry>> {
+            Ok(Some(DictionaryEntry {
+                expression: lemma.into(),
+                reading: "ねこ".into(),
+                score: 10,
+                glossaries: vec![GlossaryItem {
+                    dict_name: "JMdict".into(),
+                    raw_glossary: r#"["cat"]"#.into(),
+                    definition_tags: String::new(),
+                    term_tags: String::new(),
+                }],
+                frequencies: vec![],
+                pitches: vec![],
+            }))
+        }
+
+        fn has_frequency_dicts(&self) -> bool {
+            false
+        }
+    }
+
+    async fn spawn_mock_anki<F>(handler: F) -> String
+    where
+        F: Fn(&str, &Value) -> Value + Send + Sync + 'static,
+    {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = vec![0u8; 65536];
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                if n == 0 {
+                    continue;
+                }
+                let req_str = String::from_utf8_lossy(&buf[..n]);
+                let body_str = req_str.split("\r\n\r\n").nth(1).unwrap_or("{}");
+                let req_json: Value = serde_json::from_str(body_str).unwrap_or(json!({}));
+                let action = req_json["action"].as_str().unwrap_or("");
+                let resp_body = handler(action, &req_json["params"]).to_string();
+                let http_resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    resp_body.len(),
+                    resp_body
+                );
+                let _ = socket.write_all(http_resp.as_bytes()).await;
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    #[tokio::test]
+    async fn dry_run_returns_candidates_without_uploading() {
+        let dir = tempfile::tempdir().unwrap();
+        let sub_path = dir.path().join("ep01.srt");
+        std::fs::write(&sub_path, "1\n00:00:01,000 --> 00:00:03,000\n猫がいる。\n").unwrap();
+
+        let cfg = Config::default();
+        let anki = AnkiClient::new("http://127.0.0.1:1"); // unreachable
+        let req = MineRequest {
+            video_path: None,
+            subtitle_path: Some(sub_path),
+            deck_override: None,
+            dry_run: true,
+        };
+
+        let summary = run_mining_pipeline_with_deps(
+            &cfg,
+            &req,
+            &anki,
+            &StubTokenizer,
+            &StubDict,
+            None,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(summary.candidates.len(), 1);
+        assert_eq!(summary.candidates[0].expression, "猫");
+        assert_eq!(summary.notes_created, 0);
+    }
+
+    #[tokio::test]
+    async fn live_pipeline_validates_fields_and_uploads_notes() {
+        let dir = tempfile::tempdir().unwrap();
+        let sub_path = dir.path().join("ep01.srt");
+        std::fs::write(&sub_path, "1\n00:00:01,000 --> 00:00:03,000\n猫がいる。\n").unwrap();
+
+        let url = spawn_mock_anki(|action, _params| match action {
+            "findNotes" => json!({"result": [], "error": null}),
+            "modelFieldNames" => json!({
+                "result": ["Expression", "Reading", "Sentence", "MainDefinition", "Glossary", "PitchPosition", "FreqSort", "SentenceAudio", "Picture", "MiscInfo"],
+                "error": null
+            }),
+            "addNotes" => json!({"result": [123456], "error": null}),
+            _ => json!({"result": null, "error": "unexpected"}),
+        })
+        .await;
+
+        let mut cfg = Config::default();
+        cfg.anki.url = url;
+        let anki = AnkiClient::new(&cfg.anki.url);
+        let req = MineRequest {
+            video_path: None,
+            subtitle_path: Some(sub_path),
+            deck_override: None,
+            dry_run: false,
+        };
+
+        let summary = run_mining_pipeline_with_deps(
+            &cfg,
+            &req,
+            &anki,
+            &StubTokenizer,
+            &StubDict,
+            None,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(summary.notes_created, 1);
+        assert_eq!(summary.notes_skipped, 0);
+    }
+}
