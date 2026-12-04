@@ -1,4 +1,5 @@
 pub mod ass;
+pub mod extract;
 pub mod srt;
 pub mod vtt;
 
