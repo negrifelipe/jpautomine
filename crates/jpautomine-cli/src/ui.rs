@@ -1,9 +1,12 @@
+use std::path::PathBuf;
 use std::time::Duration;
 
+use anyhow::Result;
 use comfy_table::{ContentArrangement, Table};
 use indicatif::{ProgressBar, ProgressStyle};
 use jpautomine_core::card::CardData;
 use jpautomine_core::events::MiningEvent;
+use jpautomine_core::tokenizer::download::{SudachiDictVariant, download_sudachi_dict};
 use tokio::sync::mpsc;
 
 pub fn spawn_progress_listener(
@@ -140,6 +143,37 @@ pub fn render_dry_run_table(cards: &[CardData]) -> String {
     }
 
     table.to_string()
+}
+
+pub async fn download_sudachi_with_progress(variant: SudachiDictVariant) -> Result<PathBuf> {
+    let pb = ProgressBar::new_spinner();
+    pb.set_style(
+        ProgressStyle::with_template("{spinner:.cyan} Downloading {msg}")
+            .unwrap_or_else(|_| ProgressStyle::default_spinner()),
+    );
+    pb.enable_steady_tick(Duration::from_millis(80));
+    pb.set_message(variant.filename().to_string());
+
+    let mut bar_initialized = false;
+    let path = download_sudachi_dict(variant, |p| {
+        if let Some(total) = p.total_bytes
+            && !bar_initialized
+        {
+            pb.set_length(total);
+            pb.set_style(
+                ProgressStyle::with_template(
+                    "{bar:30.cyan/blue} {bytes}/{total_bytes} ({bytes_per_sec}, {eta}) {msg}",
+                )
+                .unwrap_or_else(|_| ProgressStyle::default_bar()),
+            );
+            bar_initialized = true;
+        }
+        pb.set_position(p.downloaded_bytes);
+    })
+    .await?;
+
+    pb.finish_with_message("done");
+    Ok(path)
 }
 
 #[cfg(test)]

@@ -1,15 +1,18 @@
 mod batch;
 mod ui;
 
+use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 
 use anyhow::Result;
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 use jpautomine_core::anki::AnkiClient;
 use jpautomine_core::card::VALID_CARD_DATA_KEYS;
 use jpautomine_core::config::Config;
 use jpautomine_core::dictionary::DictionaryManager;
 use jpautomine_core::pipeline::{MineRequest, run_mining_pipeline};
+use jpautomine_core::tokenizer::download::SudachiDictVariant;
+use jpautomine_core::tokenizer::resolve_sudachi_dict_path;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -63,6 +66,29 @@ enum DictAction {
     },
     /// List installed dictionaries
     List,
+    /// Download and install the official Sudachi system dictionary
+    DownloadSudachi {
+        /// Dictionary size variant (core is recommended)
+        #[arg(long, value_enum, default_value_t = SudachiVariantArg::Core)]
+        variant: SudachiVariantArg,
+    },
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum SudachiVariantArg {
+    Small,
+    Core,
+    Full,
+}
+
+impl From<SudachiVariantArg> for SudachiDictVariant {
+    fn from(v: SudachiVariantArg) -> Self {
+        match v {
+            SudachiVariantArg::Small => SudachiDictVariant::Small,
+            SudachiVariantArg::Core => SudachiDictVariant::Core,
+            SudachiVariantArg::Full => SudachiDictVariant::Full,
+        }
+    }
 }
 
 #[tokio::main]
@@ -76,6 +102,15 @@ async fn main() -> Result<()> {
 
     let cli = Cli::parse();
     let config = Config::load_default()?;
+
+    if !matches!(
+        cli.command,
+        Commands::Dict {
+            action: DictAction::DownloadSudachi { .. }
+        }
+    ) {
+        maybe_prompt_sudachi_download(&config).await?;
+    }
 
     match cli.command {
         Commands::Dict { action } => match action {
@@ -106,6 +141,10 @@ async fn main() -> Result<()> {
                         );
                     }
                 }
+            }
+            DictAction::DownloadSudachi { variant } => {
+                let path = ui::download_sudachi_with_progress(variant.into()).await?;
+                println!("Installed Sudachi dictionary to {}", path.display());
             }
         },
         Commands::AnkiFields { note_type } => {
@@ -176,6 +215,37 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
+pub fn parse_yes_no_default_yes(input: &str) -> bool {
+    let trimmed = input.trim().to_ascii_lowercase();
+    matches!(trimmed.as_str(), "" | "y" | "yes" | "s" | "si" | "sí")
+}
+
+async fn maybe_prompt_sudachi_download(config: &Config) -> Result<()> {
+    if resolve_sudachi_dict_path(config).is_ok() {
+        return Ok(());
+    }
+    if !std::io::stdin().is_terminal() {
+        return Ok(());
+    }
+
+    print!(
+        "Sudachi dictionary (system_core.dic) not found. Download it automatically now? [Y/n]: "
+    );
+    std::io::stdout().flush()?;
+
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer)?;
+
+    if parse_yes_no_default_yes(&answer) {
+        let path = ui::download_sudachi_with_progress(SudachiDictVariant::Core).await?;
+        println!("Installed Sudachi dictionary to {}", path.display());
+    } else {
+        println!("Skipped. You can download it later with: jpautomine dict download-sudachi");
+    }
+
+    Ok(())
+}
+
 pub fn suggest_card_key(anki_field: &str) -> &'static str {
     let lower = anki_field.to_ascii_lowercase();
     if lower.contains("audio") {
@@ -233,6 +303,17 @@ mod tests {
             Cli::try_parse_from(["jpautomine", "dict", "import", "a.zip", "b.zip", "--low-ram"])
                 .is_ok()
         );
+        assert!(Cli::try_parse_from(["jpautomine", "dict", "download-sudachi"]).is_ok());
+        assert!(
+            Cli::try_parse_from([
+                "jpautomine",
+                "dict",
+                "download-sudachi",
+                "--variant",
+                "small"
+            ])
+            .is_ok()
+        );
         assert!(Cli::try_parse_from(["jpautomine", "anki-fields", "Lapis"]).is_ok());
         assert!(
             Cli::try_parse_from([
@@ -265,5 +346,16 @@ mod tests {
         assert!(snippet.contains("Sentence = \"sentence_highlighted\""));
         assert!(snippet.contains("SentenceAudio = \"sentence_audio\""));
         assert!(snippet.contains("CustomField = \"\""));
+    }
+
+    #[test]
+    fn parses_yes_no_prompt_answers() {
+        assert!(parse_yes_no_default_yes(""));
+        assert!(parse_yes_no_default_yes("y"));
+        assert!(parse_yes_no_default_yes("YES"));
+        assert!(parse_yes_no_default_yes("s"));
+        assert!(parse_yes_no_default_yes("sí"));
+        assert!(!parse_yes_no_default_yes("n"));
+        assert!(!parse_yes_no_default_yes("no"));
     }
 }

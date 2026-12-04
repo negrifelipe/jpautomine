@@ -12,9 +12,9 @@ Automated Japanese sentence mining from video & subtitle files into **Anki** via
 1. **FFmpeg & FFprobe** on `PATH`.
 2. **Anki** running with **AnkiConnect** (`http://127.0.0.1:8765`).
 3. **Sudachi system dictionary** (e.g. `system_core.dic`):
-   * Place it at `~/.local/share/jpautomine/sudachi/system_core.dic` (or `%LOCALAPPDATA%\jpautomine\sudachi\system_core.dic` on Windows),
-   * OR set `SUDACHI_DICT_PATH`,
-   * OR set `tokenizer.sudachi_dict_path` in `config.toml`.
+   * On first interactive run, `jpautomine` will prompt to download `system_core.dic` automatically, or you can run:
+     `jpautomine dict download-sudachi` (supports `--variant small|core|full`).
+   * You can also place `system_core.dic` manually in `~/.local/share/jpautomine/sudachi/` (`%LOCALAPPDATA%\jpautomine\sudachi\` on Windows), set `SUDACHI_DICT_PATH`, or set `tokenizer.sudachi_dict_path` in `config.toml`.
 4. **Yomitan dictionaries** (`.zip` files for terms, frequencies, and pitch accent).
 
 ## CLI Usage
