@@ -1,7 +1,13 @@
 use std::collections::BTreeMap;
+use std::sync::LazyLock;
 
-use crate::dictionary::DictionaryEntry;
-use crate::dictionary::structured_content::glossary_json_to_html;
+use regex::Regex;
+
+use crate::config::GlossaryConfig;
+use crate::dictionary::structured_content::{
+    glossary_json_to_html, glossary_json_to_html_with_compact, glossary_json_to_plain_items,
+};
+use crate::dictionary::{DictionaryEntry, FrequencyInfo, GlossaryItem, PitchInfo};
 use crate::filter::MiningCandidate;
 use crate::tokenizer::filter::escape_html;
 
@@ -19,7 +25,132 @@ pub const VALID_CARD_DATA_KEYS: &[&str] = &[
     "source_filename",
 ];
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+pub const YOMITAN_TERM_MARKERS: &[&str] = &[
+    "audio",
+    "clipboard-image",
+    "clipboard-text",
+    "cloze-body",
+    "cloze-body-kana",
+    "cloze-prefix",
+    "cloze-suffix",
+    "conjugation",
+    "dictionary",
+    "dictionary-alias",
+    "document-title",
+    "expression",
+    "frequencies",
+    "frequency-average-occurrence",
+    "frequency-average-rank",
+    "frequency-harmonic-occurrence",
+    "frequency-harmonic-rank",
+    "furigana",
+    "furigana-plain",
+    "glossary",
+    "glossary-brief",
+    "glossary-first",
+    "glossary-first-brief",
+    "glossary-first-no-dictionary",
+    "glossary-no-dictionary",
+    "glossary-plain",
+    "glossary-plain-no-dictionary",
+    "part-of-speech",
+    "phonetic-transcriptions",
+    "pitch-accent-categories",
+    "pitch-accent-graphs",
+    "pitch-accent-graphs-jj",
+    "pitch-accent-positions",
+    "pitch-accents",
+    "popup-selection-text",
+    "reading",
+    "screenshot",
+    "search-query",
+    "sentence",
+    "sentence-furigana",
+    "sentence-furigana-plain",
+    "sentence-highlighted",
+    "tags",
+    "url",
+    "url-plain",
+];
+
+static MARKER_BRACE_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\{([\p{L}\p{N}_-]+)\}").unwrap());
+
+/// Converts a dictionary title to Yomitan's kebab-case marker slug.
+pub fn dict_kebab_case(name: &str) -> String {
+    let mut raw = String::with_capacity(name.len());
+    for c in name.chars() {
+        if c.is_whitespace() || c == '_' || c == '\u{3000}' {
+            raw.push('-');
+        } else if c.is_alphabetic() || c.is_numeric() || c == '-' {
+            raw.push(c);
+        }
+    }
+    let mut collapsed = String::with_capacity(raw.len());
+    let mut prev_dash = false;
+    for c in raw.chars() {
+        if c == '-' {
+            if !prev_dash && !collapsed.is_empty() {
+                collapsed.push('-');
+            }
+            prev_dash = true;
+        } else {
+            prev_dash = false;
+            collapsed.extend(c.to_lowercase());
+        }
+    }
+    collapsed.trim_matches('-').to_string()
+}
+
+/// Returns `true` if `marker` is a valid `CardData` key, standard Yomitan term marker,
+/// or dynamic `single-glossary-*` / `single-frequency-*` marker.
+pub fn is_valid_marker_name(marker: &str) -> bool {
+    if VALID_CARD_DATA_KEYS.contains(&marker) || YOMITAN_TERM_MARKERS.contains(&marker) {
+        return true;
+    }
+    if let Some(rest) = marker.strip_prefix("single-glossary-") {
+        let slug = rest
+            .strip_suffix("-plain-no-dictionary")
+            .or_else(|| rest.strip_suffix("-no-dictionary"))
+            .or_else(|| rest.strip_suffix("-brief"))
+            .or_else(|| rest.strip_suffix("-plain"))
+            .unwrap_or(rest);
+        return !slug.is_empty();
+    }
+    if let Some(slug) = marker.strip_prefix("single-frequency-number-") {
+        return !slug.is_empty();
+    }
+    if let Some(slug) = marker.strip_prefix("single-frequency-") {
+        return !slug.is_empty();
+    }
+    false
+}
+
+/// Validates a `[field_mapping]` value (either a bare key/marker or a `{marker}` template).
+pub fn is_valid_field_mapping_value(template: &str) -> bool {
+    let trimmed = template.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    if trimmed.contains('{') || trimmed.contains('}') {
+        let mut matched_any = false;
+        let stripped = MARKER_BRACE_RE.replace_all(trimmed, |caps: &regex::Captures| {
+            matched_any = true;
+            if is_valid_marker_name(&caps[1]) {
+                ""
+            } else {
+                "__INVALID__"
+            }
+        });
+        return matched_any
+            && !stripped.contains('{')
+            && !stripped.contains('}')
+            && !stripped.contains("__INVALID__");
+    }
+    is_valid_marker_name(trimmed)
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CardData {
     pub expression: String,
     pub reading: String,
@@ -35,6 +166,15 @@ pub struct CardData {
     pub start_ms: u64,
     pub end_ms: u64,
     pub frequency_value: Option<u32>,
+    pub cloze_prefix: String,
+    pub cloze_body: String,
+    pub cloze_body_kana: String,
+    pub cloze_suffix: String,
+    pub glossaries: Vec<GlossaryItem>,
+    pub frequencies: Vec<FrequencyInfo>,
+    pub pitches: Vec<PitchInfo>,
+    pub pos_tags: Vec<String>,
+    pub lemma: String,
 }
 
 impl CardData {
@@ -76,6 +216,13 @@ impl CardData {
             .map(|e| format_pitches(&e.pitches))
             .unwrap_or_default();
 
+        let (cloze_prefix, cloze_body, cloze_suffix) = split_cloze(
+            &candidate.line.text,
+            candidate.target_token.byte_start,
+            candidate.target_token.byte_end,
+            &candidate.target_token.surface,
+        );
+
         Self {
             expression,
             reading,
@@ -91,6 +238,15 @@ impl CardData {
             start_ms: candidate.line.start_ms,
             end_ms: candidate.line.end_ms,
             frequency_value: freq_rank,
+            cloze_prefix,
+            cloze_body,
+            cloze_body_kana: candidate.target_token.reading_hiragana.clone(),
+            cloze_suffix,
+            glossaries: entry.map(|e| e.glossaries.clone()).unwrap_or_default(),
+            frequencies: entry.map(|e| e.frequencies.clone()).unwrap_or_default(),
+            pitches: entry.map(|e| e.pitches.clone()).unwrap_or_default(),
+            pos_tags: candidate.target_token.pos.clone(),
+            lemma: candidate.target_token.lemma.clone(),
         }
     }
 
@@ -118,27 +274,553 @@ impl CardData {
         map
     }
 
-    /// Resolves `mapping` (Anki field -> `CardData` key) into Anki note fields.
+    /// Resolves any `CardData` key or Yomitan marker name.
+    pub fn resolve_marker(&self, marker: &str, opts: &GlossaryConfig) -> Option<String> {
+        // 1. Dynamic single-glossary-* markers
+        if let Some(rest) = marker.strip_prefix("single-glossary-") {
+            if let Some(slug) = rest.strip_suffix("-plain-no-dictionary") {
+                return Some(render_yomitan_glossaries_plain(
+                    &self.glossaries,
+                    true,
+                    Some(slug),
+                ));
+            }
+            if let Some(slug) = rest.strip_suffix("-no-dictionary") {
+                return Some(render_yomitan_glossaries(
+                    &self.glossaries,
+                    opts,
+                    false,
+                    true,
+                    false,
+                    Some(slug),
+                ));
+            }
+            if let Some(slug) = rest.strip_suffix("-brief") {
+                return Some(render_yomitan_glossaries(
+                    &self.glossaries,
+                    opts,
+                    true,
+                    false,
+                    false,
+                    Some(slug),
+                ));
+            }
+            if let Some(slug) = rest.strip_suffix("-plain") {
+                return Some(render_yomitan_glossaries_plain(
+                    &self.glossaries,
+                    false,
+                    Some(slug),
+                ));
+            }
+            return Some(render_yomitan_glossaries(
+                &self.glossaries,
+                opts,
+                false,
+                false,
+                false,
+                Some(rest),
+            ));
+        }
+
+        // 2. Dynamic single-frequency-number-* and single-frequency-* markers
+        if let Some(slug) = marker.strip_prefix("single-frequency-number-") {
+            return Some(render_single_frequency_number(&self.frequencies, slug));
+        }
+        if let Some(slug) = marker.strip_prefix("single-frequency-") {
+            return Some(render_single_frequency_list(&self.frequencies, slug));
+        }
+
+        // 3. Standard CardData + Yomitan term markers
+        let val = match marker {
+            "expression" | "popup-selection-text" => self.expression.clone(),
+            "reading" => self.reading.clone(),
+            "furigana" => format_furigana(&self.expression, &self.reading, false),
+            "furigana-plain" => format_furigana(&self.expression, &self.reading, true),
+            "sentence" | "sentence-furigana" | "sentence-furigana-plain" => self.sentence.clone(),
+            "sentence_highlighted" => self.sentence_highlighted.clone(),
+            "cloze-prefix" => self.cloze_prefix.clone(),
+            "cloze-body" => self.cloze_body.clone(),
+            "cloze-body-kana" => self.cloze_body_kana.clone(),
+            "cloze-suffix" => self.cloze_suffix.clone(),
+            "glossary" => {
+                render_yomitan_glossaries(&self.glossaries, opts, false, false, false, None)
+            }
+            "glossary-brief" => {
+                render_yomitan_glossaries(&self.glossaries, opts, true, false, false, None)
+            }
+            "glossary-no-dictionary" => {
+                render_yomitan_glossaries(&self.glossaries, opts, false, true, false, None)
+            }
+            "glossary-plain" => render_yomitan_glossaries_plain(&self.glossaries, false, None),
+            "glossary-plain-no-dictionary" => {
+                render_yomitan_glossaries_plain(&self.glossaries, true, None)
+            }
+            "glossary-first" => {
+                render_yomitan_glossaries(&self.glossaries, opts, false, false, true, None)
+            }
+            "glossary-first-brief" => {
+                render_yomitan_glossaries(&self.glossaries, opts, true, false, true, None)
+            }
+            "glossary-first-no-dictionary" => {
+                render_yomitan_glossaries(&self.glossaries, opts, false, true, true, None)
+            }
+            "glossary_first" => self.glossary_first.clone(),
+            "glossary_all" => self.glossary_all.clone(),
+            "dictionary" | "dictionary-alias" => self
+                .glossaries
+                .first()
+                .map(|g| g.dict_name.clone())
+                .unwrap_or_default(),
+            "pitch_accent" => self.pitch_accent.clone(),
+            "pitch-accents" => render_pitch_accents(&self.pitches, &self.reading),
+            "pitch-accent-positions" => render_pitch_positions(&self.pitches),
+            "pitch-accent-categories" => render_pitch_categories(&self.pitches),
+            "pitch-accent-graphs" | "pitch-accent-graphs-jj" => {
+                render_pitch_graphs(&self.pitches, &self.reading)
+            }
+            "frequencies" => render_frequencies_list(&self.frequencies),
+            "frequency_rank" => self.frequency_rank.clone(),
+            "frequency-harmonic-rank" => render_harmonic_rank(&self.frequencies, self.frequency_value),
+            "frequency-average-rank" => render_average_rank(&self.frequencies, self.frequency_value),
+            "frequency-harmonic-occurrence" | "frequency-average-occurrence" => "0".to_string(),
+            "sentence_audio" | "audio" => self.sentence_audio.clone(),
+            "picture" | "screenshot" => self.picture.clone(),
+            "source_filename" | "document-title" => self.source_filename.clone(),
+            "search-query" => {
+                if self.lemma.is_empty() {
+                    self.expression.clone()
+                } else {
+                    self.lemma.clone()
+                }
+            }
+            "part-of-speech" => format_part_of_speech(&self.glossaries, &self.pos_tags),
+            "tags" => collect_tags(&self.glossaries),
+            "conjugation" | "phonetic-transcriptions" | "clipboard-image" | "clipboard-text"
+            | "url" | "url-plain" => String::new(),
+            _ => return None,
+        };
+        Some(val)
+    }
+
+    /// Renders either a bare marker name (`"single-glossary-jmdict-brief"`) or an
+    /// inline Yomitan brace template (`"{expression} [{reading}]"`).
+    pub fn render_field_value(&self, template: &str, opts: &GlossaryConfig) -> String {
+        let trimmed = template.trim();
+        if trimmed.is_empty() {
+            return String::new();
+        }
+        if trimmed.contains('{') {
+            return MARKER_BRACE_RE
+                .replace_all(trimmed, |caps: &regex::Captures| {
+                    self.resolve_marker(&caps[1], opts).unwrap_or_default()
+                })
+                .into_owned();
+        }
+        self.resolve_marker(trimmed, opts).unwrap_or_default()
+    }
+
+    pub fn resolve_anki_fields_with_options(
+        &self,
+        mapping: &BTreeMap<String, String>,
+        opts: &GlossaryConfig,
+    ) -> BTreeMap<String, String> {
+        let mut out = BTreeMap::new();
+        for (anki_field, template) in mapping {
+            let trimmed = template.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            out.insert(anki_field.clone(), self.render_field_value(trimmed, opts));
+        }
+        out
+    }
+
+    /// Resolves `mapping` (Anki field -> `CardData` key / Yomitan marker) using default options.
     pub fn resolve_anki_fields(
         &self,
         mapping: &BTreeMap<String, String>,
     ) -> BTreeMap<String, String> {
-        let data = self.to_field_map();
-        let mut out = BTreeMap::new();
-        for (anki_field, card_key) in mapping {
-            let trimmed = card_key.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            if let Some(val) = data.get(trimmed) {
-                out.insert(anki_field.clone(), val.clone());
-            }
-        }
-        out
+        self.resolve_anki_fields_with_options(mapping, &GlossaryConfig::default())
     }
 }
 
-fn format_pitches(pitches: &[crate::dictionary::PitchInfo]) -> String {
+fn split_cloze(sentence: &str, byte_start: usize, byte_end: usize, surface: &str) -> (String, String, String) {
+    if byte_start < byte_end
+        && byte_end <= sentence.len()
+        && sentence.is_char_boundary(byte_start)
+        && sentence.is_char_boundary(byte_end)
+    {
+        return (
+            sentence[..byte_start].to_string(),
+            sentence[byte_start..byte_end].to_string(),
+            sentence[byte_end..].to_string(),
+        );
+    }
+    if !surface.is_empty()
+        && let Some(pos) = sentence.find(surface)
+    {
+        let end = pos + surface.len();
+        return (
+            sentence[..pos].to_string(),
+            sentence[pos..end].to_string(),
+            sentence[end..].to_string(),
+        );
+    }
+    (String::new(), surface.to_string(), String::new())
+}
+
+fn render_glossary_single(
+    item: &GlossaryItem,
+    opts: &GlossaryConfig,
+    brief: bool,
+    no_dictionary_tag: bool,
+    prev_dict: Option<&str>,
+) -> String {
+    let mut out = String::new();
+    if !brief {
+        let mut tags: Vec<&str> = item
+            .definition_tags
+            .split_whitespace()
+            .filter(|t| !t.is_empty())
+            .collect();
+        let show_dict = !no_dictionary_tag
+            && (!opts.compact_tags || prev_dict != Some(item.dict_name.as_str()));
+        if show_dict && !item.dict_name.is_empty() {
+            tags.push(&item.dict_name);
+        }
+        if !tags.is_empty() {
+            out.push_str("<i>(");
+            for (i, t) in tags.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                out.push_str(&escape_html(t));
+            }
+            out.push_str(")</i> ");
+        }
+    }
+    out.push_str(&glossary_json_to_html_with_compact(
+        &item.raw_glossary,
+        opts.compact_glossaries,
+    ));
+    out
+}
+
+fn render_yomitan_glossaries(
+    items: &[GlossaryItem],
+    opts: &GlossaryConfig,
+    brief: bool,
+    no_dictionary_tag: bool,
+    first_only: bool,
+    selected_dict_kebab: Option<&str>,
+) -> String {
+    let mut filtered: Vec<&GlossaryItem> = items
+        .iter()
+        .filter(|g| match selected_dict_kebab {
+            Some(slug) => dict_kebab_case(&g.dict_name) == slug,
+            None => true,
+        })
+        .collect();
+
+    if first_only && filtered.len() > 1 {
+        filtered.truncate(1);
+    }
+    if filtered.is_empty() {
+        return String::new();
+    }
+
+    let mut out = String::from("<div style=\"text-align: left;\" class=\"yomitan-glossary\">");
+    if filtered.len() == 1 {
+        out.push_str(&render_glossary_single(
+            filtered[0],
+            opts,
+            brief,
+            no_dictionary_tag,
+            None,
+        ));
+    } else {
+        out.push_str("<ol>");
+        let mut prev_dict: Option<&str> = None;
+        for g in filtered {
+            out.push_str("<li data-dictionary=\"");
+            out.push_str(&escape_html(&g.dict_name));
+            out.push_str("\">");
+            out.push_str(&render_glossary_single(
+                g,
+                opts,
+                brief,
+                no_dictionary_tag,
+                prev_dict,
+            ));
+            out.push_str("</li>");
+            prev_dict = Some(g.dict_name.as_str());
+        }
+        out.push_str("</ol>");
+    }
+    out.push_str("</div>");
+    out
+}
+
+fn render_yomitan_glossaries_plain(
+    items: &[GlossaryItem],
+    no_dictionary_tag: bool,
+    selected_dict_kebab: Option<&str>,
+) -> String {
+    let filtered: Vec<&GlossaryItem> = items
+        .iter()
+        .filter(|g| match selected_dict_kebab {
+            Some(slug) => dict_kebab_case(&g.dict_name) == slug,
+            None => true,
+        })
+        .collect();
+    if filtered.is_empty() {
+        return String::new();
+    }
+
+    let mut sections = Vec::new();
+    for g in filtered {
+        let mut lines = Vec::new();
+        if !no_dictionary_tag && !g.dict_name.is_empty() {
+            lines.push(format!("({})", g.dict_name));
+        }
+        lines.extend(glossary_json_to_plain_items(&g.raw_glossary));
+        sections.push(lines.join("<br>"));
+    }
+    sections.join("<br>")
+}
+
+fn format_furigana(expression: &str, reading: &str, plain: bool) -> String {
+    if reading.is_empty() || expression == reading {
+        return if plain {
+            expression.to_string()
+        } else {
+            escape_html(expression)
+        };
+    }
+    if plain {
+        format!("{expression}[{reading}]")
+    } else {
+        format!(
+            "<ruby>{}<rt>{}</rt></ruby>",
+            escape_html(expression),
+            escape_html(reading)
+        )
+    }
+}
+
+fn render_pitch_positions(pitches: &[PitchInfo]) -> String {
+    if pitches.is_empty() {
+        return String::new();
+    }
+    if pitches.len() == 1 {
+        return format!("<span>[{}]</span>", pitches[0].position);
+    }
+    let mut out = String::from("<ol>");
+    for p in pitches {
+        out.push_str(&format!("<li><span>[{}]</span></li>", p.position));
+    }
+    out.push_str("</ol>");
+    out
+}
+
+fn pitch_category(position: i32) -> &'static str {
+    match position {
+        0 => "heiban",
+        1 => "atamadaka",
+        _ => "nakadaka",
+    }
+}
+
+fn render_pitch_categories(pitches: &[PitchInfo]) -> String {
+    let mut cats: Vec<&'static str> = Vec::new();
+    for p in pitches {
+        let cat = pitch_category(p.position);
+        if !cats.contains(&cat) {
+            cats.push(cat);
+        }
+    }
+    cats.join(",")
+}
+
+fn render_pitch_accents(pitches: &[PitchInfo], reading: &str) -> String {
+    if pitches.is_empty() {
+        return String::new();
+    }
+    let render_one = |p: &PitchInfo| {
+        if reading.is_empty() {
+            return format!("<span>[{}]</span>", p.position);
+        }
+        format!(
+            "<span class=\"pronunciation\">{} [{}]</span>",
+            escape_html(reading),
+            p.position
+        )
+    };
+    if pitches.len() == 1 {
+        return render_one(&pitches[0]);
+    }
+    let mut out = String::from("<ol>");
+    for p in pitches {
+        out.push_str("<li>");
+        out.push_str(&render_one(p));
+        out.push_str("</li>");
+    }
+    out.push_str("</ol>");
+    out
+}
+
+fn render_pitch_graphs(pitches: &[PitchInfo], reading: &str) -> String {
+    if pitches.is_empty() {
+        return String::new();
+    }
+    let mora_count = reading.chars().count().max(1);
+    let render_svg = |p: &PitchInfo| {
+        let width = (mora_count + 1) * 20;
+        let mut points = Vec::with_capacity(mora_count);
+        for i in 0..mora_count {
+            let m = i as i32 + 1;
+            let high = if p.position == 0 {
+                m > 1
+            } else if p.position == 1 {
+                m == 1
+            } else {
+                m > 1 && m <= p.position
+            };
+            let x = 10 + i * 20;
+            let y = if high { 10 } else { 30 };
+            points.push(format!("{x},{y}"));
+        }
+        format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"40\" viewBox=\"0 0 {width} 40\"><polyline fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" points=\"{}\"/></svg>",
+            points.join(" ")
+        )
+    };
+    if pitches.len() == 1 {
+        return render_svg(&pitches[0]);
+    }
+    let mut out = String::from("<ol>");
+    for p in pitches {
+        out.push_str("<li>");
+        out.push_str(&render_svg(p));
+        out.push_str("</li>");
+    }
+    out.push_str("</ol>");
+    out
+}
+
+fn render_frequencies_list(freqs: &[FrequencyInfo]) -> String {
+    if freqs.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from("<ul style=\"text-align: left;\">");
+    for f in freqs {
+        let val = if f.display_value.is_empty() {
+            f.value.to_string()
+        } else {
+            f.display_value.clone()
+        };
+        out.push_str(&format!(
+            "<li>{}: {}</li>",
+            escape_html(&f.dict_name),
+            escape_html(&val)
+        ));
+    }
+    out.push_str("</ul>");
+    out
+}
+
+fn render_single_frequency_list(freqs: &[FrequencyInfo], slug: &str) -> String {
+    let matched: Vec<FrequencyInfo> = freqs
+        .iter()
+        .filter(|f| dict_kebab_case(&f.dict_name) == slug)
+        .cloned()
+        .collect();
+    render_frequencies_list(&matched)
+}
+
+fn render_single_frequency_number(freqs: &[FrequencyInfo], slug: &str) -> String {
+    freqs
+        .iter()
+        .find(|f| dict_kebab_case(&f.dict_name) == slug && f.value > 0)
+        .map(|f| f.value.to_string())
+        .unwrap_or_default()
+}
+
+fn render_harmonic_rank(freqs: &[FrequencyInfo], fallback: Option<u32>) -> String {
+    let vals: Vec<f64> = freqs
+        .iter()
+        .filter(|f| f.value > 0)
+        .map(|f| f.value as f64)
+        .collect();
+    if vals.is_empty() {
+        return fallback
+            .map(|r| r.to_string())
+            .unwrap_or_else(|| "9999999".to_string());
+    }
+    let denom: f64 = vals.iter().map(|v| 1.0 / v).sum();
+    ((vals.len() as f64 / denom).round() as u64).to_string()
+}
+
+fn render_average_rank(freqs: &[FrequencyInfo], fallback: Option<u32>) -> String {
+    let vals: Vec<f64> = freqs
+        .iter()
+        .filter(|f| f.value > 0)
+        .map(|f| f.value as f64)
+        .collect();
+    if vals.is_empty() {
+        return fallback
+            .map(|r| r.to_string())
+            .unwrap_or_else(|| "9999999".to_string());
+    }
+    let sum: f64 = vals.iter().sum();
+    ((sum / vals.len() as f64).round() as u64).to_string()
+}
+
+fn format_part_of_speech(glossaries: &[GlossaryItem], pos_tags: &[String]) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    for g in glossaries {
+        for tag in g.definition_tags.split_whitespace() {
+            let pretty = match tag {
+                "v1" => "Ichidan verb",
+                "v5" => "Godan verb",
+                "vk" => "Kuru verb",
+                "vs" => "Suru verb",
+                "vz" => "Zuru verb",
+                "adj-i" => "I-adjective",
+                "n" => "Noun",
+                other => other,
+            };
+            if !pretty.is_empty() && !parts.contains(&pretty) {
+                parts.push(pretty);
+            }
+        }
+    }
+    if parts.is_empty() {
+        if let Some(first) = pos_tags.first() {
+            return first.clone();
+        }
+        return "Unknown".to_string();
+    }
+    parts.join(", ")
+}
+
+fn collect_tags(glossaries: &[GlossaryItem]) -> String {
+    let mut tags: Vec<&str> = Vec::new();
+    for g in glossaries {
+        for t in g
+            .definition_tags
+            .split_whitespace()
+            .chain(g.term_tags.split_whitespace())
+        {
+            if !t.is_empty() && !tags.contains(&t) {
+                tags.push(t);
+            }
+        }
+    }
+    tags.join(", ")
+}
+
+fn format_pitches(pitches: &[PitchInfo]) -> String {
     if pitches.is_empty() {
         return String::new();
     }
@@ -167,12 +849,10 @@ fn format_pitches(pitches: &[crate::dictionary::PitchInfo]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dictionary::{GlossaryItem, PitchInfo};
     use crate::subtitles::SubtitleLine;
     use crate::tokenizer::Token;
 
-    #[test]
-    fn builds_card_data_and_resolves_anki_fields() {
+    fn sample_card() -> CardData {
         let cand = MiningCandidate {
             line: SubtitleLine {
                 index: 0,
@@ -199,13 +879,32 @@ mod tests {
             expression: "食べる".into(),
             reading: "たべる".into(),
             score: 100,
-            glossaries: vec![GlossaryItem {
-                dict_name: "JMdict".into(),
-                raw_glossary: r#"["to eat"]"#.into(),
-                definition_tags: String::new(),
-                term_tags: String::new(),
-            }],
-            frequencies: vec![],
+            glossaries: vec![
+                GlossaryItem {
+                    dict_name: "JMdict".into(),
+                    raw_glossary: r#"["to eat", "to consume"]"#.into(),
+                    definition_tags: "v1".into(),
+                    term_tags: String::new(),
+                },
+                GlossaryItem {
+                    dict_name: "大辞林".into(),
+                    raw_glossary: r#"["口に入れて噛み飲み込む"]"#.into(),
+                    definition_tags: String::new(),
+                    term_tags: String::new(),
+                },
+            ],
+            frequencies: vec![
+                FrequencyInfo {
+                    dict_name: "Jiten".into(),
+                    value: 300,
+                    display_value: "300".into(),
+                },
+                FrequencyInfo {
+                    dict_name: "BCCWJ".into(),
+                    value: 600,
+                    display_value: "600".into(),
+                },
+            ],
             pitches: vec![PitchInfo {
                 dict_name: "Kanjium".into(),
                 position: 2,
@@ -215,14 +914,19 @@ mod tests {
             }],
         };
 
-        let mut card = CardData::from_lookup(&cand, Some(&entry), Some(350), "ep01.mkv");
+        let mut card = CardData::from_lookup(&cand, Some(&entry), Some(300), "ep01.mkv");
         card.set_audio_filename("ep01_0000.opus");
         card.set_picture_filename("ep01_0000.webp");
+        card
+    }
 
+    #[test]
+    fn builds_card_data_and_resolves_anki_fields() {
+        let card = sample_card();
         let map = card.to_field_map();
         assert_eq!(map.len(), VALID_CARD_DATA_KEYS.len());
         assert_eq!(map["expression"], "食べる");
-        assert_eq!(map["frequency_rank"], "350");
+        assert_eq!(map["frequency_rank"], "300");
         assert_eq!(map["sentence_audio"], "[sound:ep01_0000.opus]");
         assert_eq!(map["picture"], "<img src=\"ep01_0000.webp\">");
 
@@ -235,5 +939,58 @@ mod tests {
         assert_eq!(resolved.len(), 2);
         assert_eq!(resolved["Expression"], "食べる");
         assert_eq!(resolved["Sentence"], "パンを<b>食べる</b>。");
+    }
+
+    #[test]
+    fn supports_yomitan_markers_compact_glossaries_and_single_glossary() {
+        let card = sample_card();
+        assert_eq!(dict_kebab_case("JMdict (English)"), "jmdict-english");
+        assert_eq!(dict_kebab_case("BCCWJ_SUW_LUW"), "bccwj-suw-luw");
+
+        let compact = GlossaryConfig {
+            compact_glossaries: true,
+            compact_tags: false,
+        };
+        assert_eq!(
+            card.resolve_marker("single-glossary-jmdict-brief", &compact)
+                .unwrap(),
+            "<div style=\"text-align: left;\" class=\"yomitan-glossary\">to eat | to consume</div>"
+        );
+        assert_eq!(
+            card.resolve_marker("single-glossary-jmdict", &GlossaryConfig::default())
+                .unwrap(),
+            "<div style=\"text-align: left;\" class=\"yomitan-glossary\"><i>(v1, JMdict)</i> <ul><li>to eat</li><li>to consume</li></ul></div>"
+        );
+        assert_eq!(
+            card.resolve_marker("single-frequency-number-jiten", &compact)
+                .unwrap(),
+            "300"
+        );
+        assert_eq!(
+            card.resolve_marker("frequency-harmonic-rank", &compact)
+                .unwrap(),
+            "400"
+        );
+        assert_eq!(
+            card.resolve_marker("frequency-average-rank", &compact)
+                .unwrap(),
+            "450"
+        );
+        assert_eq!(card.resolve_marker("cloze-prefix", &compact).unwrap(), "パンを");
+        assert_eq!(card.resolve_marker("cloze-body", &compact).unwrap(), "食べる");
+        assert_eq!(card.resolve_marker("cloze-suffix", &compact).unwrap(), "。");
+        assert_eq!(
+            card.resolve_marker("furigana", &compact).unwrap(),
+            "<ruby>食べる<rt>たべる</rt></ruby>"
+        );
+        assert_eq!(
+            card.render_field_value("{expression} [{reading}]", &compact),
+            "食べる [たべる]"
+        );
+
+        assert!(is_valid_field_mapping_value("single-glossary-jmdict-brief"));
+        assert!(is_valid_field_mapping_value("{expression} ({pitch-accent-positions})"));
+        assert!(!is_valid_field_mapping_value("{nonexistent-marker}"));
+        assert!(!is_valid_field_mapping_value("{unclosed"));
     }
 }

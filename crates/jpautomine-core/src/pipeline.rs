@@ -236,7 +236,7 @@ pub async fn run_mining_pipeline_with_deps(
         .map(|card| AnkiNotePayload {
             deck_name: target_deck.clone(),
             model_name: config.anki.note_type.clone(),
-            fields: card.resolve_anki_fields(&config.field_mapping),
+            fields: card.resolve_anki_fields_with_options(&config.field_mapping, &config.glossary),
             options: AnkiNoteOptions {
                 allow_duplicate: config.anki.allow_duplicate,
             },

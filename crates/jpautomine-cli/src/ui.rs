@@ -259,6 +259,7 @@ mod tests {
             start_ms: 1000,
             end_ms: 2000,
             frequency_value: Some(350),
+            ..Default::default()
         };
 
         let rendered = render_dry_run_table(&[card]);

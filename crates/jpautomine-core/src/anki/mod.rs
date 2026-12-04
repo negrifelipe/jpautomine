@@ -9,7 +9,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::card::VALID_CARD_DATA_KEYS;
+use crate::card::is_valid_field_mapping_value;
 
 static HTML_TAG_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<[^>]+>").unwrap());
 static FURIGANA_BRACKET_RE: LazyLock<Regex> =
@@ -180,7 +180,7 @@ impl AnkiClient {
             if !model_fields.iter().any(|f| f == anki_field) {
                 invalid_anki.push(anki_field.clone());
             }
-            if !VALID_CARD_DATA_KEYS.contains(&trimmed) {
+            if !is_valid_field_mapping_value(trimmed) {
                 invalid_keys.push(format!("{anki_field} -> {trimmed}"));
             }
         }
