@@ -109,6 +109,7 @@ jobs:
           SEMVER: ${{ needs.prepare.outputs.semver }}
         run: |
           set -euo pipefail
+          cargo fetch --locked
           awk -v ver="$SEMVER" '
             /^\[workspace\.package\]/ { in_ws_pkg = 1; print; next }
             /^\[/ { in_ws_pkg = 0 }
