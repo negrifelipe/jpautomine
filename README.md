@@ -1,0 +1,58 @@
+# jpautomine
+
+Automated Japanese sentence mining from video & subtitle files into **Anki** via **AnkiConnect**.
+
+## Architecture
+
+* `crates/jpautomine-core`: Pure Rust mining engine (config, `.srt`/`.vtt`/`.ass` parsing, embedded subtitle extraction via `ffprobe`/`ffmpeg`, Sudachi morphological analysis, `i+1` & frequency filtering, `hoshidicts` Yomitan dictionary lookup & structured-content HTML rendering, concurrent FFmpeg media extraction, and AnkiConnect batch upload).
+* `crates/jpautomine-cli`: Ergonomic CLI (`jpautomine`) with `indicatif` progress bars, `--dry-run` preview table, and automatic batch directory pairing.
+
+## Prerequisites
+
+1. **FFmpeg & FFprobe** on `PATH`.
+2. **Anki** running with **AnkiConnect** (`http://127.0.0.1:8765`).
+3. **Sudachi system dictionary** (e.g. `system_core.dic`):
+   * Place it at `~/.local/share/jpautomine/sudachi/system_core.dic` (or `%LOCALAPPDATA%\jpautomine\sudachi\system_core.dic` on Windows),
+   * OR set `SUDACHI_DICT_PATH`,
+   * OR set `tokenizer.sudachi_dict_path` in `config.toml`.
+4. **Yomitan dictionaries** (`.zip` files for terms, frequencies, and pitch accent).
+
+## CLI Usage
+
+```bash
+# 1. Import Yomitan dictionaries
+jpautomine dict import jmdict_english.zip jpdb_v2.zip kanjium_pitch_accents.zip
+jpautomine dict list
+
+# 2. Generate a [field_mapping] block for your Anki Note Type
+jpautomine anki-fields Lapis
+
+# 3. Preview candidates without running FFmpeg or uploading to Anki
+jpautomine mine episode01.mkv --dry-run
+
+# 4. Mine a single video (auto-detects sibling or embedded Japanese subtitles)
+jpautomine mine episode01.mkv
+
+# 5. Mine a full season directory
+jpautomine mine ./season1/ --deck "Japanese::Mining"
+```
+
+## Configuration (`config.toml`)
+
+`jpautomine` automatically creates `~/.config/jpautomine/config.toml` (or `%APPDATA%\jpautomine\config.toml` on Windows) on first run.
+
+### `[field_mapping]` (1-to-1 Mapping)
+
+Map your Anki Note Type field names (left) to `jpautomine` `CardData` keys (right):
+
+* `expression`
+* `reading`
+* `sentence`
+* `sentence_highlighted`
+* `glossary_first`
+* `glossary_all`
+* `pitch_accent`
+* `frequency_rank`
+* `sentence_audio`
+* `picture`
+* `source_filename`
