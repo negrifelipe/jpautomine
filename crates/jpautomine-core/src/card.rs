@@ -126,7 +126,8 @@ pub fn is_valid_marker_name(marker: &str) -> bool {
     false
 }
 
-/// Validates a `[field_mapping]` value (either a bare key/marker or a `{marker}` template).
+/// Validates a `[field_mapping]` value (either a `{marker}` template, a bare marker/key,
+/// or a static literal string such as `"x"`).
 pub fn is_valid_field_mapping_value(template: &str) -> bool {
     let trimmed = template.trim();
     if trimmed.is_empty() {
@@ -147,7 +148,7 @@ pub fn is_valid_field_mapping_value(template: &str) -> bool {
             && !stripped.contains('}')
             && !stripped.contains("__INVALID__");
     }
-    is_valid_marker_name(trimmed)
+    true
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -364,8 +365,20 @@ impl CardData {
             "glossary-first-no-dictionary" => {
                 render_yomitan_glossaries(&self.glossaries, opts, false, true, true, None)
             }
-            "glossary_first" => self.glossary_first.clone(),
-            "glossary_all" => self.glossary_all.clone(),
+            "glossary_first" => {
+                if opts.compact_glossaries && !self.glossaries.is_empty() {
+                    render_yomitan_glossaries(&self.glossaries, opts, false, false, true, None)
+                } else {
+                    self.glossary_first.clone()
+                }
+            }
+            "glossary_all" => {
+                if opts.compact_glossaries && !self.glossaries.is_empty() {
+                    render_yomitan_glossaries(&self.glossaries, opts, false, false, false, None)
+                } else {
+                    self.glossary_all.clone()
+                }
+            }
             "dictionary" | "dictionary-alias" => self
                 .glossaries
                 .first()
@@ -416,7 +429,8 @@ impl CardData {
                 })
                 .into_owned();
         }
-        self.resolve_marker(trimmed, opts).unwrap_or_default()
+        self.resolve_marker(trimmed, opts)
+            .unwrap_or_else(|| trimmed.to_string())
     }
 
     pub fn resolve_anki_fields_with_options(
@@ -990,6 +1004,22 @@ mod tests {
 
         assert!(is_valid_field_mapping_value("single-glossary-jmdict-brief"));
         assert!(is_valid_field_mapping_value("{expression} ({pitch-accent-positions})"));
+        assert!(is_valid_field_mapping_value("x"));
+        assert_eq!(card.render_field_value("x", &compact), "x");
+        assert!(!card.resolve_marker("frequencies", &compact).unwrap().is_empty());
+        assert_eq!(
+            card.resolve_marker("pitch-accent-positions", &compact).unwrap(),
+            "<span>[2]</span>"
+        );
+        assert_eq!(
+            card.resolve_marker("pitch-accent-categories", &compact).unwrap(),
+            "nakadaka"
+        );
+        assert!(
+            card.resolve_marker("glossary-first-brief", &compact)
+                .unwrap()
+                .contains("to eat | to consume")
+        );
         assert!(!is_valid_field_mapping_value("{nonexistent-marker}"));
         assert!(!is_valid_field_mapping_value("{unclosed"));
     }

@@ -53,8 +53,17 @@ impl SudachiTokenizer {
         let cfg = SudachiConfig::new_embedded()
             .map_err(|e| anyhow::anyhow!("failed to load embedded Sudachi config: {e}"))?
             .with_system_dic(path.to_path_buf());
-        let dict = JapaneseDictionary::from_cfg(&cfg)
-            .map_err(|e| anyhow::anyhow!("failed to load Sudachi dictionary {}: {e}", path.display()))?;
+        let dict = JapaneseDictionary::from_cfg(&cfg).map_err(|e| {
+            let msg = e.to_string();
+            if msg.contains("V0") {
+                anyhow::anyhow!(
+                    "failed to load Sudachi dictionary {}: {msg} (legacy V0 Sudachi dictionary detected; re-download the V1 dictionary with: jpautomine dict download-sudachi)",
+                    path.display()
+                )
+            } else {
+                anyhow::anyhow!("failed to load Sudachi dictionary {}: {msg}", path.display())
+            }
+        })?;
         Ok(Self {
             inner: StatelessTokenizer::new(Arc::new(dict)),
         })

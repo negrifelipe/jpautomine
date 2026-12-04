@@ -28,13 +28,13 @@ impl SudachiDictVariant {
     pub fn url(self) -> &'static str {
         match self {
             SudachiDictVariant::Small => {
-                "http://sudachi.s3-website-ap-northeast-1.amazonaws.com/sudachidict/sudachi-dictionary-latest-small.zip"
+                "http://sudachi.s3-website-ap-northeast-1.amazonaws.com/sudachidict/v1/sudachi-dictionary-latest-small.zip"
             }
             SudachiDictVariant::Core => {
-                "http://sudachi.s3-website-ap-northeast-1.amazonaws.com/sudachidict/sudachi-dictionary-latest-core.zip"
+                "http://sudachi.s3-website-ap-northeast-1.amazonaws.com/sudachidict/v1/sudachi-dictionary-latest-core.zip"
             }
             SudachiDictVariant::Full => {
-                "http://sudachi.s3-website-ap-northeast-1.amazonaws.com/sudachidict/sudachi-dictionary-latest-full.zip"
+                "http://sudachi.s3-website-ap-northeast-1.amazonaws.com/sudachidict/v1/sudachi-dictionary-latest-full.zip"
             }
         }
     }
