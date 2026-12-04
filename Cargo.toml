@@ -30,6 +30,7 @@ comfy-table = "7"
 sudachi = { git = "https://github.com/WorksApplications/sudachi.rs.git", branch = "develop" }
 hoshidicts = { git = "https://github.com/Manhhao/hoshidicts-rs.git" }
 zip = "2"
+alass-core = "2.0"
 eframe = "0.38"
 egui_extras = "0.38"
 rfd = "0.18"

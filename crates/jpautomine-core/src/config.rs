@@ -283,7 +283,28 @@ impl Default for AudioConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum SubtitleSyncMode {
+    #[default]
+    Off,
+    Auto,
+    ReferenceSub,
+    Audio,
+}
+
+impl SubtitleSyncMode {
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Auto => "Auto (Embedded Sub -> Audio VAD)",
+            Self::ReferenceSub => "Embedded Reference Sub",
+            Self::Audio => "Audio Track (VAD)",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct SubtitleFilterConfig {
     pub remove_parentheses: bool,
@@ -298,6 +319,9 @@ pub struct SubtitleFilterConfig {
     pub merge_continuation_max_gap_ms: u64,
     pub remove_continuation_symbols: bool,
     pub custom_regex: Vec<String>,
+    pub sync_mode: SubtitleSyncMode,
+    pub sync_split_penalty: f64,
+    pub sync_no_splits: bool,
 }
 
 impl Default for SubtitleFilterConfig {
@@ -315,6 +339,9 @@ impl Default for SubtitleFilterConfig {
             merge_continuation_max_gap_ms: 2000,
             remove_continuation_symbols: true,
             custom_regex: Vec::new(),
+            sync_mode: SubtitleSyncMode::Off,
+            sync_split_penalty: 7.0,
+            sync_no_splits: false,
         }
     }
 }

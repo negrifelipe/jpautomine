@@ -152,6 +152,62 @@ pub fn select_best_japanese_track(tracks: &[SubtitleTrackInfo]) -> Result<&Subti
         .context("failed to select subtitle track")
 }
 
+/// Selects the best dialogue text subtitle track of any language to use as a sync reference.
+pub fn select_best_reference_track(tracks: &[SubtitleTrackInfo]) -> Option<&SubtitleTrackInfo> {
+    tracks
+        .iter()
+        .filter(|t| codec_to_format(&t.codec_name).is_some())
+        .max_by_key(|t| {
+            let not_forced = !t.is_forced;
+            let not_signs = !t.title.as_deref().is_some_and(is_sign_or_song_title);
+            let is_en_or_jp = t.language.as_deref().is_some_and(|l| {
+                let lower = l.trim().to_ascii_lowercase();
+                matches!(lower.as_str(), "eng" | "en" | "english") || is_japanese_lang(&lower)
+            });
+            (not_forced, not_signs, is_en_or_jp, codec_rank(&t.codec_name))
+        })
+}
+
+/// Probes `video_path` and extracts the best dialogue text track as a sync reference.
+pub async fn extract_reference_subtitles(
+    video_path: &Path,
+) -> Result<Option<(String, Vec<SubtitleLine>)>> {
+    let tracks = match probe_subtitle_tracks(video_path).await {
+        Ok(t) => t,
+        Err(_) => return Ok(None),
+    };
+    let Some(track) = select_best_reference_track(&tracks) else {
+        return Ok(None);
+    };
+    let Some((format, ffmpeg_fmt)) = codec_to_format(&track.codec_name) else {
+        return Ok(None);
+    };
+
+    let temp_dir = tempfile::tempdir().context("failed to create temp dir for reference sub")?;
+    let out_path = temp_dir.path().join(format!("ref.{ffmpeg_fmt}"));
+    let map_arg = format!("0:{}", track.stream_index);
+
+    let output = Command::new("ffmpeg")
+        .args(["-y", "-v", "error", "-i"])
+        .arg(video_path)
+        .args(["-map", &map_arg, "-f", ffmpeg_fmt])
+        .arg(&out_path)
+        .output()
+        .await
+        .context("failed to execute ffmpeg for reference subtitle extraction")?;
+
+    if !output.status.success() {
+        return Ok(None);
+    }
+
+    let content = std::fs::read_to_string(&out_path)
+        .context("failed to read extracted reference subtitle file")?;
+    let lines = super::parse_subtitle_str(&content, format)?;
+    let lang = track.language.as_deref().unwrap_or("und");
+    let label = format!("embedded track #{} ({lang})", track.stream_index);
+    Ok(Some((label, lines)))
+}
+
 /// Probes embedded subtitle streams in `video_path` using `ffprobe`.
 pub async fn probe_subtitle_tracks(video_path: &Path) -> Result<Vec<SubtitleTrackInfo>> {
     let output = Command::new("ffprobe")

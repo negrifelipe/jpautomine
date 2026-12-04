@@ -7,7 +7,7 @@ use tokio::sync::mpsc;
 use crate::anki::{AnkiClient, AnkiNoteOptions, AnkiNotePayload};
 use crate::audio::{fetch_expression_audio_batch, md5_hex};
 use crate::card::{CardData, uses_expression_audio};
-use crate::config::Config;
+use crate::config::{Config, SubtitleSyncMode};
 use crate::dictionary::frequency::{extract_frequency_rank, passes_frequency_threshold};
 use crate::dictionary::{DictionaryLookup, DictionaryManager};
 use crate::events::{EventEmitter, MiningEvent};
@@ -15,6 +15,7 @@ use crate::filter::{load_ignored_words, select_candidates};
 use crate::media::{MediaJob, extract_media_batch, sanitize_filename_stem};
 use crate::subtitles::extract::extract_embedded_subtitles_with_config;
 use crate::subtitles::parse_subtitle_file_with_config;
+use crate::subtitles::sync::{apply_manual_offset, sync_subtitles};
 use crate::tokenizer::{SudachiTokenizer, Tokenizer};
 
 #[derive(Debug, Clone)]
@@ -23,6 +24,9 @@ pub struct MineRequest {
     pub subtitle_path: Option<PathBuf>,
     pub deck_override: Option<String>,
     pub dry_run: bool,
+    pub sub_offset_ms: i64,
+    pub sync_mode_override: Option<SubtitleSyncMode>,
+    pub ref_sub_path: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone)]
@@ -164,7 +168,7 @@ pub async fn analyze_mining_candidates_with_deps(
         .unwrap_or("episode")
         .to_string();
 
-    let lines = match &req.subtitle_path {
+    let mut lines = match &req.subtitle_path {
         Some(sub_path) => parse_subtitle_file_with_config(sub_path, &config.subtitles)?,
         None => {
             let video_path = req
@@ -181,6 +185,48 @@ pub async fn analyze_mining_candidates_with_deps(
             line_count: subtitle_lines,
         })
         .await;
+
+    let effective_sync_mode = req.sync_mode_override.unwrap_or(config.subtitles.sync_mode);
+    if effective_sync_mode != SubtitleSyncMode::Off
+        && (req.subtitle_path.is_some() || req.ref_sub_path.is_some())
+    {
+        match sync_subtitles(
+            &mut lines,
+            req.video_path.as_deref(),
+            req.ref_sub_path.as_deref(),
+            effective_sync_mode,
+            config.subtitles.sync_split_penalty,
+            config.subtitles.sync_no_splits,
+        )
+        .await
+        {
+            Ok(Some(report)) => {
+                emitter
+                    .emit(MiningEvent::SubtitlesSynced {
+                        reference: report.reference,
+                        median_offset_ms: report.median_offset_ms,
+                        split_count: report.split_count,
+                    })
+                    .await;
+            }
+            Ok(None) => {
+                emitter
+                    .warn("Auto-sync skipped: no reference track or video available.")
+                    .await;
+            }
+            Err(err) => {
+                emitter
+                    .warn(format!(
+                        "Auto-sync failed ({err:#}); continuing with original timestamps."
+                    ))
+                    .await;
+            }
+        }
+    }
+
+    if req.sub_offset_ms != 0 {
+        apply_manual_offset(&mut lines, req.sub_offset_ms);
+    }
 
     let target_deck = req
         .deck_override
@@ -504,6 +550,9 @@ mod tests {
             subtitle_path: Some(sub_path),
             deck_override: None,
             dry_run: true,
+            sub_offset_ms: 0,
+            sync_mode_override: None,
+            ref_sub_path: None,
         };
 
         let summary = run_mining_pipeline_with_deps(
@@ -548,6 +597,9 @@ mod tests {
             subtitle_path: Some(sub_path),
             deck_override: None,
             dry_run: false,
+            sub_offset_ms: 0,
+            sync_mode_override: None,
+            ref_sub_path: None,
         };
 
         let summary = run_mining_pipeline_with_deps(

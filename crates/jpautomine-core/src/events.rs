@@ -6,6 +6,11 @@ pub enum MiningEvent {
         source: String,
         line_count: usize,
     },
+    SubtitlesSynced {
+        reference: String,
+        median_offset_ms: i64,
+        split_count: usize,
+    },
     KnownWordsLoaded {
         count: usize,
     },

@@ -2,6 +2,7 @@ pub mod ass;
 pub mod extract;
 pub mod filter;
 pub mod srt;
+pub mod sync;
 pub mod vtt;
 
 use std::path::Path;
