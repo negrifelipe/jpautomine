@@ -135,7 +135,7 @@ jobs:
           mkdir -p "staging/${pkg_dir}" artifacts
           cp target/release/jpautomine "staging/${pkg_dir}/"
           cp target/release/jpautomine-ui "staging/${pkg_dir}/"
-          cp README.md "staging/${pkg_dir}/"
+          cp README.md LICENSE "staging/${pkg_dir}/"
           tar -czf "artifacts/${pkg_dir}.tar.gz" -C staging "${pkg_dir}"
 
       - name: Package Windows archive
@@ -150,7 +150,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path "staging\$pkgDir", "artifacts" | Out-Null
           Copy-Item "target\release\jpautomine.exe" "staging\$pkgDir\"
           Copy-Item "target\release\jpautomine-ui.exe" "staging\$pkgDir\"
-          Copy-Item "README.md" "staging\$pkgDir\"
+          Copy-Item "README.md", "LICENSE" "staging\$pkgDir\"
           Compress-Archive -Path "staging\$pkgDir" -DestinationPath "artifacts\$pkgDir.zip" -Force
 
       - name: Upload build artifact

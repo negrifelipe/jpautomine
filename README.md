@@ -94,3 +94,43 @@ compact_glossaries = true
 compact_tags = false
 ```
 
+
+## Libraries
+
+| Library | License |
+|---|---|
+| [hoshidicts](https://github.com/Manhhao/hoshidicts-rs) | GPL-3.0-or-later |
+| [sudachi](https://github.com/WorksApplications/sudachi.rs) | Apache-2.0 |
+| [eframe](https://github.com/emilk/egui/tree/main/crates/eframe) & [egui_extras](https://github.com/emilk/egui) | MIT OR Apache-2.0 |
+| [rfd](https://github.com/PolyMeilex/rfd) | MIT |
+| [tokio](https://github.com/tokio-rs/tokio) | MIT |
+| [reqwest](https://github.com/seanmonstar/reqwest) | MIT OR Apache-2.0 |
+| [serde](https://github.com/serde-rs/serde) & [serde_json](https://github.com/serde-rs/json) | MIT OR Apache-2.0 |
+| [toml](https://github.com/toml-rs/toml) | MIT OR Apache-2.0 |
+| [clap](https://github.com/clap-rs/clap) | MIT OR Apache-2.0 |
+| [indicatif](https://github.com/console-rs/indicatif) | MIT |
+| [comfy-table](https://github.com/nukesor/comfy-table) | MIT |
+| [anyhow](https://github.com/dtolnay/anyhow) | MIT OR Apache-2.0 |
+| [tracing](https://github.com/tokio-rs/tracing) & [tracing-subscriber](https://github.com/tokio-rs/tracing) | MIT |
+| [directories](https://github.com/soc/directories-rs) | MIT OR Apache-2.0 |
+| [regex](https://github.com/rust-lang/regex) | MIT OR Apache-2.0 |
+| [base64](https://github.com/marshallpierce/rust-base64) | MIT OR Apache-2.0 |
+| [tempfile](https://github.com/Stebalien/tempfile) | MIT OR Apache-2.0 |
+| [zip](https://github.com/zip-rs/zip2) | MIT |
+
+## Attribution
+
+* **[Yomitan](https://github.com/yomidevs/yomitan)** (`GPL-3.0-or-later`): Yomitan's dictionary archive schema, structured-content glossary HTML formatting, compact glossary layout, and `{marker}` Anki field-mapping token conventions inspired and informed `jpautomine`'s card builder and field-mapping UI.
+* **[hoshidicts](https://github.com/Manhhao/hoshidicts)** & **[hoshidicts-rs](https://github.com/Manhhao/hoshidicts-rs)** (`GPL-3.0-or-later`): Dictionary indexing, deinflection, and lookup engine.
+* **[SudachiDict](https://github.com/WorksApplications/SudachiDict)** (`Apache-2.0`): Japanese morphological analyzer dictionaries by Works Applications.
+* **[AnkiConnect](https://github.com/FooSoft/anki-connect)** (`GPL-3.0`): Local HTTP API used to read known vocabulary decks and upload mined notes to Anki.
+* **Recommended Dictionaries** (optionally downloaded on user request):
+  * **JMdict** & **JMnedict** via [yomidevs/jmdict-yomitan](https://github.com/yomidevs/jmdict-yomitan) (EDRDG dictionary data, `CC BY-SA 4.0`).
+  * **Jiten** media frequency list via [jiten.moe](https://jiten.moe).
+  * **BCCWJ** frequency list via [Kuuuube/yomitan-dictionaries](https://github.com/Kuuuube/yomitan-dictionaries).
+  * **Kanjium Pitch Accent** via [toasted-nutbread/yomichan-pitch-accent-dictionary](https://github.com/toasted-nutbread/yomichan-pitch-accent-dictionary).
+* **[FFmpeg](https://ffmpeg.org/)**: Invoked as an external CLI tool for subtitle extraction, audio clipping, and screenshot capture.
+
+## License
+
+This project is licensed under the **GNU General Public License v3.0 or later** (`GPL-3.0-or-later`). See [LICENSE](LICENSE) for the full text.
