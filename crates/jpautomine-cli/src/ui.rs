@@ -24,6 +24,7 @@ pub fn spawn_progress_listener(
         spinner.set_message("Parsing subtitles...");
 
         let mut media_bar: Option<ProgressBar> = None;
+        let mut audio_bar: Option<ProgressBar> = None;
 
         while let Some(ev) = rx.recv().await {
             match ev {
@@ -68,6 +69,28 @@ pub fn spawn_progress_listener(
                         bar.finish_with_message("done");
                     }
                 }
+                MiningEvent::ExpressionAudioProgress {
+                    current,
+                    total,
+                    word,
+                    ..
+                } => {
+                    let bar = audio_bar.get_or_insert_with(|| {
+                        let pb = ProgressBar::new(total as u64);
+                        pb.set_style(
+                            ProgressStyle::with_template(
+                                "{bar:30.cyan/black} {pos}/{len} Fetching expression audio: {msg}",
+                            )
+                            .unwrap_or_else(|_| ProgressStyle::default_bar()),
+                        );
+                        pb
+                    });
+                    bar.set_position(current as u64);
+                    bar.set_message(word);
+                    if current >= total {
+                        bar.finish_with_message("done");
+                    }
+                }
                 MiningEvent::NotesUploaded {
                     count,
                     skipped_duplicates,
@@ -86,6 +109,9 @@ pub fn spawn_progress_listener(
 
         spinner.finish_and_clear();
         if let Some(bar) = media_bar {
+            bar.finish_and_clear();
+        }
+        if let Some(bar) = audio_bar {
             bar.finish_and_clear();
         }
     })

@@ -408,6 +408,19 @@ async fn fetch_custom_json(
     None
 }
 
+/// Convenience helper for CLI/UI "Test Audio Lookup" using `AudioConfig` timeout & sources.
+pub async fn test_expression_audio(
+    audio_cfg: &AudioConfig,
+    expression: &str,
+    reading: &str,
+) -> anyhow::Result<Option<FetchedAudio>> {
+    let client = reqwest::Client::builder()
+        .user_agent("jpautomine/0.1")
+        .timeout(Duration::from_secs(audio_cfg.timeout_secs.max(1)))
+        .build()?;
+    Ok(fetch_expression_audio(&client, &audio_cfg.sources, expression, reading).await)
+}
+
 /// Queries enabled `sources` in priority order and returns the first valid audio clip.
 pub async fn fetch_expression_audio(
     client: &reqwest::Client,

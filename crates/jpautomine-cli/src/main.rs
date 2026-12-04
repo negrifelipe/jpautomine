@@ -7,8 +7,9 @@ use std::path::PathBuf;
 use anyhow::Result;
 use clap::{Parser, Subcommand, ValueEnum};
 use jpautomine_core::anki::AnkiClient;
+use jpautomine_core::audio::test_expression_audio;
 use jpautomine_core::card::VALID_CARD_DATA_KEYS;
-use jpautomine_core::config::Config;
+use jpautomine_core::config::{AudioSourceConfig, AudioSourceKind, Config};
 use jpautomine_core::dictionary::DictionaryManager;
 use jpautomine_core::dictionary::download::RecommendedDict;
 use jpautomine_core::pipeline::{MineRequest, run_mining_pipeline};
@@ -32,6 +33,11 @@ enum Commands {
     Dict {
         #[command(subcommand)]
         action: DictAction,
+    },
+    /// Manage expression audio ({audio}) sources
+    Audio {
+        #[command(subcommand)]
+        action: AudioAction,
     },
     /// Inspect an Anki Note Type and print a ready-to-paste [field_mapping] block
     AnkiFields {
@@ -84,6 +90,99 @@ enum DictAction {
     },
 }
 
+#[derive(Debug, Subcommand)]
+enum AudioAction {
+    /// List configured expression audio sources in priority order
+    List,
+    /// Add Yomitan's recommended default audio sources (JapanesePod101, Jisho, Lingua Libre, Wiktionary)
+    AddRecommended {
+        /// Optional subset of recommended sources to add
+        #[arg(long, value_enum)]
+        only: Vec<RecommendedAudioArg>,
+    },
+    /// Add an audio source (built-in or custom URL / Yomitan custom JSON)
+    Add {
+        /// Audio source type
+        #[arg(value_enum)]
+        kind: AudioSourceKindArg,
+        /// Display name (defaults to the source type name)
+        #[arg(long)]
+        name: Option<String>,
+        /// URL template for custom / custom-json (supports {term}, {expression}, {reading})
+        #[arg(long)]
+        url: Option<String>,
+    },
+    /// Remove an audio source by 1-based index or name
+    Remove { target: String },
+    /// Enable an audio source by 1-based index or name
+    Enable { target: String },
+    /// Disable an audio source by 1-based index or name
+    Disable { target: String },
+    /// Move an audio source up or down in priority
+    Move {
+        /// 1-based index from `jpautomine audio list`
+        index: usize,
+        /// Direction to move
+        #[arg(value_enum)]
+        direction: MoveDirArg,
+    },
+    /// Test fetching expression audio for a word
+    Test {
+        /// Japanese expression (e.g. 猫)
+        expression: String,
+        /// Optional kana reading (e.g. ねこ)
+        reading: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum RecommendedAudioArg {
+    Jpod101,
+    Jisho,
+    LinguaLibre,
+    Wiktionary,
+}
+
+impl From<RecommendedAudioArg> for AudioSourceKind {
+    fn from(v: RecommendedAudioArg) -> Self {
+        match v {
+            RecommendedAudioArg::Jpod101 => AudioSourceKind::Jpod101,
+            RecommendedAudioArg::Jisho => AudioSourceKind::Jisho,
+            RecommendedAudioArg::LinguaLibre => AudioSourceKind::LinguaLibre,
+            RecommendedAudioArg::Wiktionary => AudioSourceKind::Wiktionary,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum AudioSourceKindArg {
+    Jpod101,
+    Jisho,
+    LinguaLibre,
+    Wiktionary,
+    Custom,
+    CustomJson,
+}
+
+impl From<AudioSourceKindArg> for AudioSourceKind {
+    fn from(v: AudioSourceKindArg) -> Self {
+        match v {
+            AudioSourceKindArg::Jpod101 => AudioSourceKind::Jpod101,
+            AudioSourceKindArg::Jisho => AudioSourceKind::Jisho,
+            AudioSourceKindArg::LinguaLibre => AudioSourceKind::LinguaLibre,
+            AudioSourceKindArg::Wiktionary => AudioSourceKind::Wiktionary,
+            AudioSourceKindArg::Custom => AudioSourceKind::Custom,
+            AudioSourceKindArg::CustomJson => AudioSourceKind::CustomJson,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum MoveDirArg {
+    Up,
+    Down,
+}
+
 #[derive(Debug, Clone, Copy, ValueEnum)]
 enum RecommendedDictArg {
     Jmdict,
@@ -132,7 +231,7 @@ async fn main() -> Result<()> {
         .init();
 
     let cli = Cli::parse();
-    let config = Config::load_default()?;
+    let mut config = Config::load_default()?;
 
     if !matches!(
         cli.command,
@@ -155,6 +254,7 @@ async fn main() -> Result<()> {
     }
 
     match cli.command {
+        Commands::Audio { action } => handle_audio_command(action, &mut config).await?,
         Commands::Dict { action } => match action {
             DictAction::Import { paths, low_ram } => {
                 let mut mgr = DictionaryManager::open_default()?;
@@ -374,10 +474,136 @@ pub fn suggest_card_key(anki_field: &str) -> &'static str {
         || lower.contains("vocab")
         || lower == "front"
     {
-        "expression"
+        if lower.contains("audio") {
+            "{audio}"
+        } else {
+            "expression"
+        }
+    } else if lower == "audio" {
+        "{audio}"
     } else {
         ""
     }
+}
+
+async fn handle_audio_command(action: AudioAction, config: &mut Config) -> Result<()> {
+    match action {
+        AudioAction::List => {
+            println!("Expression audio enabled: {}", config.audio.enabled);
+            let mut table = comfy_table::Table::new();
+            table.set_header(["#", "Enabled", "Name", "Type", "URL"]);
+            for (idx, src) in config.audio.sources.iter().enumerate() {
+                table.add_row([
+                    (idx + 1).to_string(),
+                    if src.enabled { "yes" } else { "no" }.to_string(),
+                    src.name.clone(),
+                    src.kind.as_str().to_string(),
+                    src.url.clone().unwrap_or_else(|| "-".to_string()),
+                ]);
+            }
+            println!("{table}");
+        }
+        AudioAction::AddRecommended { only } => {
+            let wanted: Vec<AudioSourceKind> = if only.is_empty() {
+                vec![
+                    AudioSourceKind::Jpod101,
+                    AudioSourceKind::Jisho,
+                    AudioSourceKind::LinguaLibre,
+                    AudioSourceKind::Wiktionary,
+                ]
+            } else {
+                only.into_iter().map(Into::into).collect()
+            };
+            let mut added = 0usize;
+            for rec in AudioSourceConfig::recommended() {
+                if wanted.contains(&rec.kind)
+                    && !config.audio.sources.iter().any(|s| s.kind == rec.kind)
+                {
+                    config.audio.sources.push(rec);
+                    added += 1;
+                }
+            }
+            config.save_default()?;
+            println!("Added {added} recommended audio source(s).");
+        }
+        AudioAction::Add { kind, name, url } => {
+            let kind: AudioSourceKind = kind.into();
+            if kind.requires_url() && url.as_deref().map(str::trim).unwrap_or("").is_empty() {
+                anyhow::bail!("--url is required for {} sources", kind.as_str());
+            }
+            let display = name.unwrap_or_else(|| kind.display_name().to_string());
+            config.audio.sources.push(AudioSourceConfig {
+                name: display.clone(),
+                kind,
+                url: url.map(|u| u.trim().to_string()),
+                enabled: true,
+            });
+            config.save_default()?;
+            println!("Added audio source '{display}'.");
+        }
+        AudioAction::Remove { target } => {
+            let idx = resolve_audio_source_index(&config.audio.sources, &target)?;
+            let removed = config.audio.sources.remove(idx);
+            config.save_default()?;
+            println!("Removed audio source '{}'.", removed.name);
+        }
+        AudioAction::Enable { target } => {
+            let idx = resolve_audio_source_index(&config.audio.sources, &target)?;
+            config.audio.sources[idx].enabled = true;
+            config.save_default()?;
+            println!("Enabled '{}'.", config.audio.sources[idx].name);
+        }
+        AudioAction::Disable { target } => {
+            let idx = resolve_audio_source_index(&config.audio.sources, &target)?;
+            config.audio.sources[idx].enabled = false;
+            config.save_default()?;
+            println!("Disabled '{}'.", config.audio.sources[idx].name);
+        }
+        AudioAction::Move { index, direction } => {
+            if index == 0 || index > config.audio.sources.len() {
+                anyhow::bail!("index {index} out of range (1..={})", config.audio.sources.len());
+            }
+            let i = index - 1;
+            match direction {
+                MoveDirArg::Up if i > 0 => config.audio.sources.swap(i, i - 1),
+                MoveDirArg::Down if i + 1 < config.audio.sources.len() => {
+                    config.audio.sources.swap(i, i + 1)
+                }
+                _ => {}
+            }
+            config.save_default()?;
+            println!("Updated audio source order.");
+        }
+        AudioAction::Test {
+            expression,
+            reading,
+        } => {
+            let read = reading.as_deref().unwrap_or(&expression);
+            match test_expression_audio(&config.audio, &expression, read).await? {
+                Some(audio) => println!(
+                    "Matched '{}' ({} bytes, .{})",
+                    audio.source_name,
+                    audio.bytes.len(),
+                    audio.extension
+                ),
+                None => println!("No expression audio found for '{expression}' ({read})."),
+            }
+        }
+    }
+    Ok(())
+}
+
+fn resolve_audio_source_index(sources: &[AudioSourceConfig], target: &str) -> Result<usize> {
+    if let Ok(one_based) = target.parse::<usize>()
+        && one_based >= 1
+        && one_based <= sources.len()
+    {
+        return Ok(one_based - 1);
+    }
+    sources
+        .iter()
+        .position(|s| s.name.eq_ignore_ascii_case(target))
+        .ok_or_else(|| anyhow::anyhow!("audio source '{target}' not found"))
 }
 
 pub fn format_anki_fields_snippet(note_type: &str, fields: &[String]) -> String {
@@ -407,6 +633,26 @@ mod tests {
                 .is_ok()
         );
         assert!(Cli::try_parse_from(["jpautomine", "dict", "download-sudachi"]).is_ok());
+        assert!(Cli::try_parse_from(["jpautomine", "audio", "list"]).is_ok());
+        assert!(Cli::try_parse_from(["jpautomine", "audio", "add-recommended"]).is_ok());
+        assert!(
+            Cli::try_parse_from([
+                "jpautomine",
+                "audio",
+                "add",
+                "custom-json",
+                "--name",
+                "Local",
+                "--url",
+                "http://localhost:5050/?term={term}",
+            ])
+            .is_ok()
+        );
+        assert!(Cli::try_parse_from(["jpautomine", "audio", "remove", "1"]).is_ok());
+        assert!(Cli::try_parse_from(["jpautomine", "audio", "enable", "1"]).is_ok());
+        assert!(Cli::try_parse_from(["jpautomine", "audio", "disable", "1"]).is_ok());
+        assert!(Cli::try_parse_from(["jpautomine", "audio", "move", "2", "up"]).is_ok());
+        assert!(Cli::try_parse_from(["jpautomine", "audio", "test", "猫", "ねこ"]).is_ok());
         assert!(
             Cli::try_parse_from([
                 "jpautomine",
