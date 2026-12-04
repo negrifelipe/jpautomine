@@ -1,4 +1,5 @@
 pub mod frequency;
+pub mod structured_content;
 
 use std::fs;
 use std::path::{Path, PathBuf};
