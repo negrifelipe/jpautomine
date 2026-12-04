@@ -1,0 +1,14 @@
+/target
+*.rs.bk
+.DS_Store
+Thumbs.db
+*.mkv
+*.mp4
+*.webm
+*.opus
+*.mp3
+*.webp
+*.db
+*.sqlite*
+*.dic
+/tmp/
