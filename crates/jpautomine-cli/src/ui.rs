@@ -5,6 +5,8 @@ use anyhow::Result;
 use comfy_table::{ContentArrangement, Table};
 use indicatif::{ProgressBar, ProgressStyle};
 use jpautomine_core::card::CardData;
+use jpautomine_core::dictionary::download::{RecommendedDict, download_and_import_recommended};
+use jpautomine_core::dictionary::{DictionaryManager, InstalledDictionary};
 use jpautomine_core::events::MiningEvent;
 use jpautomine_core::tokenizer::download::{SudachiDictVariant, download_sudachi_dict};
 use tokio::sync::mpsc;
@@ -174,6 +176,66 @@ pub async fn download_sudachi_with_progress(variant: SudachiDictVariant) -> Resu
 
     pb.finish_with_message("done");
     Ok(path)
+}
+
+pub async fn download_recommended_dicts_with_progress(
+    mgr: &mut DictionaryManager,
+    dicts: &[RecommendedDict],
+    low_ram: bool,
+) -> Result<Vec<InstalledDictionary>> {
+    let total = dicts.len();
+    let mut installed = Vec::new();
+    let mut failures = 0usize;
+
+    for (idx, &dict) in dicts.iter().enumerate() {
+        let label = format!("[{}/{}] {}", idx + 1, total, dict.display_name());
+        let pb = ProgressBar::new_spinner();
+        pb.set_style(
+            ProgressStyle::with_template("{spinner:.cyan} Downloading {msg}")
+                .unwrap_or_else(|_| ProgressStyle::default_spinner()),
+        );
+        pb.enable_steady_tick(Duration::from_millis(80));
+        pb.set_message(label.clone());
+
+        let mut bar_initialized = false;
+        let res = download_and_import_recommended(mgr, dict, low_ram, |p| {
+            if let Some(total_bytes) = p.total_bytes
+                && !bar_initialized
+            {
+                pb.set_length(total_bytes);
+                pb.set_style(
+                    ProgressStyle::with_template(
+                        "{bar:30.cyan/blue} {bytes}/{total_bytes} ({bytes_per_sec}, {eta}) {msg}",
+                    )
+                    .unwrap_or_else(|_| ProgressStyle::default_bar()),
+                );
+                bar_initialized = true;
+            }
+            pb.set_position(p.downloaded_bytes);
+        })
+        .await;
+
+        match res {
+            Ok(info) => {
+                pb.finish_and_clear();
+                println!(
+                    "Imported '{}' (terms={}, freq={}, pitch={}, kanji={})",
+                    info.title, info.terms, info.freq, info.pitch, info.kanji
+                );
+                installed.push(info);
+            }
+            Err(err) => {
+                pb.finish_and_clear();
+                eprintln!("Failed to download/import {}: {err:#}", dict.display_name());
+                failures += 1;
+            }
+        }
+    }
+
+    if failures > 0 {
+        anyhow::bail!("{failures} recommended dictionary download(s) failed");
+    }
+    Ok(installed)
 }
 
 #[cfg(test)]

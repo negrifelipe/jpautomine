@@ -10,6 +10,7 @@ use jpautomine_core::anki::AnkiClient;
 use jpautomine_core::card::VALID_CARD_DATA_KEYS;
 use jpautomine_core::config::Config;
 use jpautomine_core::dictionary::DictionaryManager;
+use jpautomine_core::dictionary::download::RecommendedDict;
 use jpautomine_core::pipeline::{MineRequest, run_mining_pipeline};
 use jpautomine_core::tokenizer::download::SudachiDictVariant;
 use jpautomine_core::tokenizer::resolve_sudachi_dict_path;
@@ -72,6 +73,36 @@ enum DictAction {
         #[arg(long, value_enum, default_value_t = SudachiVariantArg::Core)]
         variant: SudachiVariantArg,
     },
+    /// Download and import recommended Yomitan dictionaries (JMdict, JMnedict, Jiten, BCCWJ, アクセント辞典)
+    DownloadRecommended {
+        /// Optional subset of recommended dictionaries to download
+        #[arg(long, value_enum)]
+        only: Vec<RecommendedDictArg>,
+        /// Reduce RAM usage during import
+        #[arg(long)]
+        low_ram: bool,
+    },
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum RecommendedDictArg {
+    Jmdict,
+    Jmnedict,
+    Jiten,
+    Bccwj,
+    Accent,
+}
+
+impl From<RecommendedDictArg> for RecommendedDict {
+    fn from(v: RecommendedDictArg) -> Self {
+        match v {
+            RecommendedDictArg::Jmdict => RecommendedDict::JmDict,
+            RecommendedDictArg::Jmnedict => RecommendedDict::JmneDict,
+            RecommendedDictArg::Jiten => RecommendedDict::Jiten,
+            RecommendedDictArg::Bccwj => RecommendedDict::Bccwj,
+            RecommendedDictArg::Accent => RecommendedDict::Accent,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -112,6 +143,17 @@ async fn main() -> Result<()> {
         maybe_prompt_sudachi_download(&config).await?;
     }
 
+    if !matches!(
+        cli.command,
+        Commands::Dict {
+            action: DictAction::DownloadRecommended { .. }
+                | DictAction::Import { .. }
+                | DictAction::DownloadSudachi { .. }
+        }
+    ) {
+        maybe_prompt_recommended_dicts_download().await?;
+    }
+
     match cli.command {
         Commands::Dict { action } => match action {
             DictAction::Import { paths, low_ram } => {
@@ -145,6 +187,15 @@ async fn main() -> Result<()> {
             DictAction::DownloadSudachi { variant } => {
                 let path = ui::download_sudachi_with_progress(variant.into()).await?;
                 println!("Installed Sudachi dictionary to {}", path.display());
+            }
+            DictAction::DownloadRecommended { only, low_ram } => {
+                let mut mgr = DictionaryManager::open_default()?;
+                let targets: Vec<RecommendedDict> = if only.is_empty() {
+                    RecommendedDict::ALL.to_vec()
+                } else {
+                    only.into_iter().map(Into::into).collect()
+                };
+                ui::download_recommended_dicts_with_progress(&mut mgr, &targets, low_ram).await?;
             }
         },
         Commands::AnkiFields { note_type } => {
@@ -246,6 +297,35 @@ async fn maybe_prompt_sudachi_download(config: &Config) -> Result<()> {
     Ok(())
 }
 
+async fn maybe_prompt_recommended_dicts_download() -> Result<()> {
+    let mut mgr = DictionaryManager::open_default()?;
+    if !mgr.list().is_empty() || !std::io::stdin().is_terminal() {
+        return Ok(());
+    }
+
+    println!("Recommended Yomitan dictionaries:");
+    for d in RecommendedDict::ALL {
+        println!("  - {}: {}", d.display_name(), d.description());
+    }
+    print!(
+        "No Yomitan dictionaries found. Download the recommended dictionaries (JMdict, JMnedict, Jiten, BCCWJ, アクセント辞典)? [Y/n]: "
+    );
+    std::io::stdout().flush()?;
+
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer)?;
+
+    if parse_yes_no_default_yes(&answer) {
+        ui::download_recommended_dicts_with_progress(&mut mgr, RecommendedDict::ALL, false).await?;
+    } else {
+        println!(
+            "Skipped. You can download them later with: jpautomine dict download-recommended"
+        );
+    }
+
+    Ok(())
+}
+
 pub fn suggest_card_key(anki_field: &str) -> &'static str {
     let lower = anki_field.to_ascii_lowercase();
     if lower.contains("audio") {
@@ -311,6 +391,20 @@ mod tests {
                 "download-sudachi",
                 "--variant",
                 "small"
+            ])
+            .is_ok()
+        );
+        assert!(Cli::try_parse_from(["jpautomine", "dict", "download-recommended"]).is_ok());
+        assert!(
+            Cli::try_parse_from([
+                "jpautomine",
+                "dict",
+                "download-recommended",
+                "--only",
+                "jmdict",
+                "--only",
+                "bccwj",
+                "--low-ram"
             ])
             .is_ok()
         );

@@ -15,13 +15,16 @@ Automated Japanese sentence mining from video & subtitle files into **Anki** via
    * On first interactive run, `jpautomine` will prompt to download `system_core.dic` automatically, or you can run:
      `jpautomine dict download-sudachi` (supports `--variant small|core|full`).
    * You can also place `system_core.dic` manually in `~/.local/share/jpautomine/sudachi/` (`%LOCALAPPDATA%\jpautomine\sudachi\` on Windows), set `SUDACHI_DICT_PATH`, or set `tokenizer.sudachi_dict_path` in `config.toml`.
-4. **Yomitan dictionaries** (`.zip` files for terms, frequencies, and pitch accent).
+4. **Yomitan dictionaries** (`.zip` files for terms, frequencies, and pitch accent):
+   * On first interactive run, `jpautomine` will prompt to download and import the recommended dictionaries (**JMdict**, **JMnedict**, **Jiten**, **BCCWJ**, **アクセント辞典**), or you can run:
+     `jpautomine dict download-recommended` (optionally `--only jmdict --only bccwj`).
 
 ## CLI Usage
 
 ```bash
-# 1. Import Yomitan dictionaries
-jpautomine dict import jmdict_english.zip jpdb_v2.zip kanjium_pitch_accents.zip
+# 1. Download recommended Yomitan dictionaries (or import your own .zip files)
+jpautomine dict download-recommended
+jpautomine dict import custom_dict.zip
 jpautomine dict list
 
 # 2. Generate a [field_mapping] block for your Anki Note Type
