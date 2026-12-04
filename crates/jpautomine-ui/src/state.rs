@@ -1,0 +1,442 @@
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::{Arc, mpsc};
+
+use eframe::egui;
+use jpautomine_core::anki::AnkiClient;
+use jpautomine_core::config::Config;
+use jpautomine_core::dictionary::download::{RecommendedDict, download_and_import_recommended};
+use jpautomine_core::dictionary::{DictionaryCategory, DictionaryManager, InstalledDictionary};
+use jpautomine_core::events::MiningEvent;
+use jpautomine_core::pipeline::{AnalysisResult, ExportResult, MineRequest, analyze_mining_candidates, export_cards_to_anki};
+use jpautomine_core::tokenizer::download::{DownloadProgress, SudachiDictVariant, download_sudachi_dict};
+use jpautomine_core::tokenizer::resolve_sudachi_dict_path;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppTab {
+    Mine,
+    Dictionaries,
+    Config,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThemePreference {
+    Dark,
+    Light,
+}
+
+#[derive(Debug)]
+pub enum UiMessage {
+    AnkiRefreshed {
+        connected: bool,
+        decks: Vec<String>,
+        models: Vec<String>,
+        model_fields: Vec<String>,
+        error: Option<String>,
+    },
+    ModelFieldsLoaded {
+        model_name: String,
+        fields: Vec<String>,
+    },
+    SudachiProgress(DownloadProgress),
+    SudachiFinished(Result<PathBuf, String>),
+    DictDownloadProgress {
+        current_index: usize,
+        total: usize,
+        dict_name: String,
+        progress: DownloadProgress,
+    },
+    DictDownloadFinished {
+        imported: usize,
+        errors: Vec<String>,
+    },
+    LocalDictImportFinished {
+        imported: usize,
+        errors: Vec<String>,
+    },
+    MiningEvent(MiningEvent),
+    PreviewFinished {
+        job_index: usize,
+        result: Result<AnalysisResult, String>,
+    },
+    BatchPreviewDone,
+    ExportFinished {
+        job_index: usize,
+        result: Result<ExportResult, String>,
+    },
+    BatchExportDone,
+    StatusError(String),
+}
+
+pub struct AppState {
+    pub config: Config,
+    pub saved_config: Config,
+    pub active_tab: AppTab,
+    pub show_onboarding: bool,
+    pub theme: ThemePreference,
+
+    pub runtime: Arc<tokio::runtime::Runtime>,
+    pub tx: mpsc::Sender<UiMessage>,
+    pub rx: mpsc::Receiver<UiMessage>,
+
+    // Environment & Anki status
+    pub anki_connected: Option<bool>,
+    pub anki_error: Option<String>,
+    pub decks: Vec<String>,
+    pub models: Vec<String>,
+    pub model_fields: Vec<String>,
+    pub loaded_fields_for_model: String,
+    pub sudachi_path: Option<PathBuf>,
+    pub ffmpeg_ok: bool,
+    pub ffprobe_ok: bool,
+
+    // Dictionaries cache
+    pub dicts: Vec<InstalledDictionary>,
+    pub term_dicts: Vec<InstalledDictionary>,
+    pub freq_dicts: Vec<InstalledDictionary>,
+    pub pitch_dicts: Vec<InstalledDictionary>,
+
+    // Download / background task state
+    pub busy_label: Option<String>,
+    pub download_progress: Option<(u64, Option<u64>)>,
+    pub status_banner: Option<(bool, String)>, // (is_error, message)
+}
+
+impl AppState {
+    pub fn new(config: Config) -> Self {
+        let runtime = Arc::new(
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .expect("failed to build tokio runtime"),
+        );
+        let (tx, rx) = mpsc::channel();
+        let show_onboarding = !config.onboarding_completed;
+
+        let mut state = Self {
+            saved_config: config.clone(),
+            config,
+            active_tab: AppTab::Mine,
+            show_onboarding,
+            theme: ThemePreference::Dark,
+            runtime,
+            tx,
+            rx,
+            anki_connected: None,
+            anki_error: None,
+            decks: Vec::new(),
+            models: Vec::new(),
+            model_fields: Vec::new(),
+            loaded_fields_for_model: String::new(),
+            sudachi_path: None,
+            ffmpeg_ok: command_exists("ffmpeg"),
+            ffprobe_ok: command_exists("ffprobe"),
+            dicts: Vec::new(),
+            term_dicts: Vec::new(),
+            freq_dicts: Vec::new(),
+            pitch_dicts: Vec::new(),
+            busy_label: None,
+            download_progress: None,
+            status_banner: None,
+        };
+        state.refresh_local_status();
+        state
+    }
+
+    pub fn is_config_dirty(&self) -> bool {
+        self.config != self.saved_config
+    }
+
+    pub fn save_config(&mut self) {
+        match self.config.save_default() {
+            Ok(()) => {
+                self.saved_config = self.config.clone();
+                self.status_banner = Some((false, "Settings saved to config.toml.".into()));
+            }
+            Err(err) => {
+                self.status_banner = Some((true, format!("Failed to save config: {err:#}")));
+            }
+        }
+    }
+
+    pub fn refresh_local_status(&mut self) {
+        self.sudachi_path = resolve_sudachi_dict_path(&self.config).ok();
+        self.ffmpeg_ok = command_exists("ffmpeg");
+        self.ffprobe_ok = command_exists("ffprobe");
+
+        if let Ok(mgr) = DictionaryManager::open_default() {
+            self.dicts = mgr.list().to_vec();
+            self.term_dicts = mgr
+                .list_by_category(DictionaryCategory::Term)
+                .into_iter()
+                .cloned()
+                .collect();
+            self.freq_dicts = mgr
+                .list_by_category(DictionaryCategory::Frequency)
+                .into_iter()
+                .cloned()
+                .collect();
+            self.pitch_dicts = mgr
+                .list_by_category(DictionaryCategory::Pitch)
+                .into_iter()
+                .cloned()
+                .collect();
+        }
+    }
+
+    pub fn spawn_anki_refresh(&self, ctx: &egui::Context) {
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        let url = self.config.anki.url.clone();
+        let note_type = self.config.anki.note_type.clone();
+
+        self.runtime.spawn(async move {
+            let client = AnkiClient::new(&url);
+            let msg = match client.deck_names().await {
+                Ok(decks) => {
+                    let models = client.model_names().await.unwrap_or_default();
+                    let model_fields = if !note_type.is_empty() {
+                        client.model_field_names(&note_type).await.unwrap_or_default()
+                    } else {
+                        Vec::new()
+                    };
+                    UiMessage::AnkiRefreshed {
+                        connected: true,
+                        decks,
+                        models,
+                        model_fields,
+                        error: None,
+                    }
+                }
+                Err(err) => UiMessage::AnkiRefreshed {
+                    connected: false,
+                    decks: Vec::new(),
+                    models: Vec::new(),
+                    model_fields: Vec::new(),
+                    error: Some(format!("{err:#}")),
+                },
+            };
+            let _ = tx.send(msg);
+            ctx.request_repaint();
+        });
+    }
+
+    pub fn spawn_load_model_fields(&self, ctx: &egui::Context, model_name: String) {
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        let url = self.config.anki.url.clone();
+
+        self.runtime.spawn(async move {
+            let client = AnkiClient::new(&url);
+            if let Ok(fields) = client.model_field_names(&model_name).await {
+                let _ = tx.send(UiMessage::ModelFieldsLoaded { model_name, fields });
+                ctx.request_repaint();
+            }
+        });
+    }
+
+    pub fn spawn_download_sudachi(&mut self, ctx: &egui::Context, variant: SudachiDictVariant) {
+        self.busy_label = Some(format!("Downloading Sudachi ({})...", variant.filename()));
+        self.download_progress = Some((0, None));
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+
+        self.runtime.spawn(async move {
+            let res = download_sudachi_dict(variant, |p| {
+                let _ = tx.send(UiMessage::SudachiProgress(p));
+                ctx.request_repaint();
+            })
+            .await
+            .map_err(|e| format!("{e:#}"));
+            let _ = tx.send(UiMessage::SudachiFinished(res));
+            ctx.request_repaint();
+        });
+    }
+
+    pub fn spawn_download_recommended_dicts(
+        &mut self,
+        ctx: &egui::Context,
+        dicts: Vec<RecommendedDict>,
+        low_ram: bool,
+    ) {
+        if dicts.is_empty() {
+            return;
+        }
+        self.busy_label = Some("Downloading recommended dictionaries...".into());
+        self.download_progress = Some((0, None));
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+
+        self.runtime.spawn(async move {
+            let mut mgr = match DictionaryManager::open_default() {
+                Ok(m) => m,
+                Err(e) => {
+                    let _ = tx.send(UiMessage::DictDownloadFinished {
+                        imported: 0,
+                        errors: vec![format!("{e:#}")],
+                    });
+                    ctx.request_repaint();
+                    return;
+                }
+            };
+            let total = dicts.len();
+            let mut imported = 0usize;
+            let mut errors = Vec::new();
+            for (idx, dict) in dicts.into_iter().enumerate() {
+                let name = dict.display_name().to_string();
+                let res = download_and_import_recommended(&mut mgr, dict, low_ram, |p| {
+                    let _ = tx.send(UiMessage::DictDownloadProgress {
+                        current_index: idx + 1,
+                        total,
+                        dict_name: name.clone(),
+                        progress: p,
+                    });
+                    ctx.request_repaint();
+                })
+                .await;
+                match res {
+                    Ok(_) => imported += 1,
+                    Err(e) => errors.push(format!("{name}: {e:#}")),
+                }
+            }
+            let _ = tx.send(UiMessage::DictDownloadFinished { imported, errors });
+            ctx.request_repaint();
+        });
+    }
+
+    pub fn spawn_import_local_zips(&mut self, ctx: &egui::Context, paths: Vec<PathBuf>, low_ram: bool) {
+        if paths.is_empty() {
+            return;
+        }
+        self.busy_label = Some(format!("Importing {} dictionary archive(s)...", paths.len()));
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+
+        self.runtime.spawn(async move {
+            let mut mgr = match DictionaryManager::open_default() {
+                Ok(m) => m,
+                Err(e) => {
+                    let _ = tx.send(UiMessage::LocalDictImportFinished {
+                        imported: 0,
+                        errors: vec![format!("{e:#}")],
+                    });
+                    ctx.request_repaint();
+                    return;
+                }
+            };
+            let mut imported = 0usize;
+            let mut errors = Vec::new();
+            for path in paths {
+                match mgr.import_zip(&path, low_ram) {
+                    Ok(_) => imported += 1,
+                    Err(e) => errors.push(format!("{}: {e:#}", path.display())),
+                }
+            }
+            let _ = tx.send(UiMessage::LocalDictImportFinished { imported, errors });
+            ctx.request_repaint();
+        });
+    }
+
+    pub fn spawn_preview_jobs(
+        &mut self,
+        ctx: &egui::Context,
+        jobs: Vec<(Option<PathBuf>, Option<PathBuf>)>,
+        deck_override: Option<String>,
+    ) {
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        let config = self.config.clone();
+        self.busy_label = Some("Analyzing subtitles...".into());
+
+        self.runtime.spawn(async move {
+            let (ev_tx, mut ev_rx) = tokio::sync::mpsc::channel(64);
+            let tx_ev = tx.clone();
+            let ctx_ev = ctx.clone();
+            tokio::spawn(async move {
+                while let Some(ev) = ev_rx.recv().await {
+                    let _ = tx_ev.send(UiMessage::MiningEvent(ev));
+                    ctx_ev.request_repaint();
+                }
+            });
+
+            for (job_index, (video_path, subtitle_path)) in jobs.into_iter().enumerate() {
+                let req = MineRequest {
+                    video_path,
+                    subtitle_path,
+                    deck_override: deck_override.clone(),
+                    dry_run: true,
+                };
+                let res = analyze_mining_candidates(&config, &req, Some(ev_tx.clone()))
+                    .await
+                    .map_err(|e| format!("{e:#}"));
+                let _ = tx.send(UiMessage::PreviewFinished {
+                    job_index,
+                    result: res,
+                });
+                ctx.request_repaint();
+            }
+            let _ = tx.send(UiMessage::BatchPreviewDone);
+            ctx.request_repaint();
+        });
+    }
+
+    pub fn spawn_export_jobs(
+        &mut self,
+        ctx: &egui::Context,
+        jobs: Vec<(
+            Option<PathBuf>,
+            String,
+            String,
+            Vec<jpautomine_core::card::CardData>,
+        )>,
+        deck_override: Option<String>,
+    ) {
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        let config = self.config.clone();
+        self.busy_label = Some("Exporting cards to Anki...".into());
+
+        self.runtime.spawn(async move {
+            let (ev_tx, mut ev_rx) = tokio::sync::mpsc::channel(64);
+            let tx_ev = tx.clone();
+            let ctx_ev = ctx.clone();
+            tokio::spawn(async move {
+                while let Some(ev) = ev_rx.recv().await {
+                    let _ = tx_ev.send(UiMessage::MiningEvent(ev));
+                    ctx_ev.request_repaint();
+                }
+            });
+
+            for (job_index, (video_path, source_name, source_stem, mut cards)) in
+                jobs.into_iter().enumerate()
+            {
+                let res = export_cards_to_anki(
+                    &config,
+                    &mut cards,
+                    video_path.as_deref(),
+                    &source_name,
+                    &source_stem,
+                    deck_override.as_deref(),
+                    Some(ev_tx.clone()),
+                )
+                .await
+                .map_err(|e| format!("{e:#}"));
+                let _ = tx.send(UiMessage::ExportFinished {
+                    job_index,
+                    result: res,
+                });
+                ctx.request_repaint();
+            }
+            let _ = tx.send(UiMessage::BatchExportDone);
+            ctx.request_repaint();
+        });
+    }
+}
+
+fn command_exists(cmd: &str) -> bool {
+    Command::new(cmd)
+        .arg("-version")
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}

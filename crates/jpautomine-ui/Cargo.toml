@@ -1,0 +1,19 @@
+[package]
+name = "jpautomine-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "jpautomine-ui"
+path = "src/main.rs"
+
+[dependencies]
+jpautomine-core = { path = "../jpautomine-core" }
+eframe.workspace = true
+egui_extras.workspace = true
+rfd.workspace = true
+tokio.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

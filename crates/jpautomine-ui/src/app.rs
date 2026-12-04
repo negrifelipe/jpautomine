@@ -1,0 +1,208 @@
+use eframe::egui;
+
+use crate::state::{AppState, AppTab, ThemePreference, UiMessage};
+
+pub struct JpAutoMineApp {
+    pub state: AppState,
+    initial_refresh_sent: bool,
+}
+
+impl JpAutoMineApp {
+    pub fn new(state: AppState) -> Self {
+        Self {
+            state,
+            initial_refresh_sent: false,
+        }
+    }
+
+    fn process_messages(&mut self) {
+        while let Ok(msg) = self.state.rx.try_recv() {
+            match msg {
+                UiMessage::AnkiRefreshed {
+                    connected,
+                    decks,
+                    models,
+                    model_fields,
+                    error,
+                } => {
+                    self.state.anki_connected = Some(connected);
+                    self.state.anki_error = error;
+                    if connected {
+                        self.state.decks = decks;
+                        self.state.models = models;
+                        self.state.model_fields = model_fields;
+                        self.state.loaded_fields_for_model = self.state.config.anki.note_type.clone();
+                    }
+                }
+                UiMessage::ModelFieldsLoaded { model_name, fields } => {
+                    if self.state.config.anki.note_type == model_name {
+                        self.state.model_fields = fields;
+                        self.state.loaded_fields_for_model = model_name;
+                    }
+                }
+                UiMessage::SudachiProgress(p) => {
+                    self.state.download_progress = Some((p.downloaded_bytes, p.total_bytes));
+                }
+                UiMessage::SudachiFinished(res) => {
+                    self.state.busy_label = None;
+                    self.state.download_progress = None;
+                    match res {
+                        Ok(path) => {
+                            self.state.refresh_local_status();
+                            self.state.status_banner = Some((
+                                false,
+                                format!("Sudachi dictionary installed at {}", path.display()),
+                            ));
+                        }
+                        Err(err) => {
+                            self.state.status_banner =
+                                Some((true, format!("Sudachi download failed: {err}")));
+                        }
+                    }
+                }
+                UiMessage::DictDownloadProgress {
+                    current_index,
+                    total,
+                    dict_name,
+                    progress,
+                } => {
+                    self.state.busy_label =
+                        Some(format!("[{current_index}/{total}] Downloading {dict_name}..."));
+                    self.state.download_progress =
+                        Some((progress.downloaded_bytes, progress.total_bytes));
+                }
+                UiMessage::DictDownloadFinished { imported, errors } => {
+                    self.state.busy_label = None;
+                    self.state.download_progress = None;
+                    self.state.refresh_local_status();
+                    if errors.is_empty() {
+                        self.state.status_banner = Some((
+                            false,
+                            format!("Imported {imported} recommended dictionary(ies)."),
+                        ));
+                    } else {
+                        self.state.status_banner = Some((
+                            true,
+                            format!("Imported {imported}; errors: {}", errors.join("; ")),
+                        ));
+                    }
+                }
+                UiMessage::LocalDictImportFinished { imported, errors } => {
+                    self.state.busy_label = None;
+                    self.state.refresh_local_status();
+                    if errors.is_empty() {
+                        self.state.status_banner =
+                            Some((false, format!("Imported {imported} dictionary(ies).")));
+                    } else {
+                        self.state.status_banner = Some((
+                            true,
+                            format!("Imported {imported}; errors: {}", errors.join("; ")),
+                        ));
+                    }
+                }
+                UiMessage::StatusError(err) => {
+                    self.state.busy_label = None;
+                    self.state.status_banner = Some((true, err));
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+impl eframe::App for JpAutoMineApp {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if !self.initial_refresh_sent {
+            self.initial_refresh_sent = true;
+            self.state.spawn_anki_refresh(ui.ctx());
+        }
+        self.process_messages();
+
+        match self.state.theme {
+            ThemePreference::Dark => ui.ctx().set_visuals(egui::Visuals::dark()),
+            ThemePreference::Light => ui.ctx().set_visuals(egui::Visuals::light()),
+        }
+
+        if self.state.show_onboarding {
+            egui::CentralPanel::default().show(ui, |ui| {
+                ui.heading("Welcome to jpautomine");
+                ui.label("First-run setup wizard placeholder.");
+                if ui.button("Skip to Main App").clicked() {
+                    self.state.show_onboarding = false;
+                }
+            });
+            return;
+        }
+
+        egui::Panel::left("sidebar")
+            .resizable(false)
+            .default_size(210.0)
+            .show(ui, |ui| {
+                ui.add_space(8.0);
+                ui.heading("jpautomine");
+                ui.label("Japanese Sentence Mining");
+                ui.separator();
+
+                for (tab, label) in [
+                    (AppTab::Mine, "Mine"),
+                    (AppTab::Dictionaries, "Dictionaries"),
+                    (AppTab::Config, "Settings"),
+                ] {
+                    let selected = self.state.active_tab == tab;
+                    if ui
+                        .add_sized([ui.available_width(), 32.0], egui::Button::selectable(selected, label))
+                        .clicked()
+                    {
+                        self.state.active_tab = tab;
+                    }
+                }
+
+                ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
+                    ui.add_space(8.0);
+                    if ui.button("Run Setup Wizard").clicked() {
+                        self.state.show_onboarding = true;
+                    }
+                    let theme_label = match self.state.theme {
+                        ThemePreference::Dark => "Theme: Dark",
+                        ThemePreference::Light => "Theme: Light",
+                    };
+                    if ui.button(theme_label).clicked() {
+                        self.state.theme = match self.state.theme {
+                            ThemePreference::Dark => ThemePreference::Light,
+                            ThemePreference::Light => ThemePreference::Dark,
+                        };
+                    }
+                    ui.separator();
+                    let sudachi_text = if self.state.sudachi_path.is_some() {
+                        "Sudachi: Ready"
+                    } else {
+                        "Sudachi: Missing"
+                    };
+                    ui.label(sudachi_text);
+                    let anki_text = match self.state.anki_connected {
+                        Some(true) => "AnkiConnect: Connected",
+                        Some(false) => "AnkiConnect: Offline",
+                        None => "AnkiConnect: Checking...",
+                    };
+                    ui.label(anki_text);
+                });
+            });
+
+        egui::CentralPanel::default().show(ui, |ui| {
+            if let Some((is_err, msg)) = &self.state.status_banner {
+                let color = if *is_err {
+                    egui::Color32::from_rgb(220, 80, 80)
+                } else {
+                    egui::Color32::from_rgb(80, 180, 110)
+                };
+                ui.colored_label(color, msg);
+                ui.separator();
+            }
+            match self.state.active_tab {
+                AppTab::Mine => ui.heading("Mine"),
+                AppTab::Dictionaries => ui.heading("Dictionaries"),
+                AppTab::Config => ui.heading("Settings"),
+            };
+        });
+    }
+}
