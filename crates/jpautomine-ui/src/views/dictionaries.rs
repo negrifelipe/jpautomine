@@ -30,9 +30,11 @@ impl DictionariesView {
         ui.add_space(6.0);
 
         let busy = state.busy_label.is_some();
+        let busy_hint = "Wait for the current operation to finish before modifying dictionaries.";
         ui.horizontal(|ui| {
             if ui
                 .add_enabled(!busy, egui::Button::new("Import .zip..."))
+                .on_disabled_hover_text(busy_hint)
                 .clicked()
                 && let Some(paths) = rfd::FileDialog::new()
                     .add_filter("Yomitan dictionary", &["zip"])
@@ -43,29 +45,23 @@ impl DictionariesView {
 
             if ui
                 .add_enabled(!busy, egui::Button::new("Download Recommended..."))
+                .on_disabled_hover_text(busy_hint)
                 .clicked()
             {
                 self.show_recommended_modal = true;
             }
 
-            if ui.button("Refresh").clicked() {
+            if ui
+                .add_enabled(!busy, egui::Button::new("Refresh"))
+                .on_disabled_hover_text(busy_hint)
+                .clicked()
+            {
                 state.refresh_local_status();
             }
 
-            ui.checkbox(&mut self.low_ram_import, "Low RAM import");
+            ui.add_enabled(!busy, egui::Checkbox::new(&mut self.low_ram_import, "Low RAM import"))
+                .on_disabled_hover_text(busy_hint);
         });
-
-        if let Some(label) = &state.busy_label {
-            ui.add_space(4.0);
-            ui.label(label);
-            if let Some((dl, Some(total))) = state.download_progress
-                && total > 0
-            {
-                ui.add(egui::ProgressBar::new((dl as f32 / total as f32).clamp(0.0, 1.0)).show_percentage());
-            } else {
-                ui.spinner();
-            }
-        }
 
         ui.separator();
 
@@ -197,12 +193,18 @@ impl DictionariesView {
                         ui.strong("");
                         ui.end_row();
 
+                        let busy = state.busy_label.is_some();
+                        let busy_hint = "Wait for the current operation to finish before modifying dictionaries.";
                         let len = dicts.len();
                         for (idx, d) in dicts.iter().enumerate() {
                             ui.label(format!("{}", idx + 1));
 
                             let mut enabled = d.enabled;
-                            if ui.checkbox(&mut enabled, "").changed() {
+                            if ui
+                                .add_enabled(!busy, egui::Checkbox::new(&mut enabled, ""))
+                                .on_disabled_hover_text(busy_hint)
+                                .changed()
+                            {
                                 if let Ok(mut mgr) = DictionaryManager::open_default() {
                                     let _ = mgr.set_enabled(&d.dir_name, enabled);
                                 }
@@ -238,7 +240,8 @@ impl DictionariesView {
 
                             ui.horizontal(|ui| {
                                 if ui
-                                    .add_enabled(idx > 0, egui::Button::new("↑").small())
+                                    .add_enabled(!busy && idx > 0, egui::Button::new("↑").small())
+                                    .on_disabled_hover_text(busy_hint)
                                     .clicked()
                                 {
                                     if let Ok(mut mgr) = DictionaryManager::open_default() {
@@ -247,7 +250,8 @@ impl DictionariesView {
                                     state.refresh_local_status();
                                 }
                                 if ui
-                                    .add_enabled(idx + 1 < len, egui::Button::new("↓").small())
+                                    .add_enabled(!busy && idx + 1 < len, egui::Button::new("↓").small())
+                                    .on_disabled_hover_text(busy_hint)
                                     .clicked()
                                 {
                                     if let Ok(mut mgr) = DictionaryManager::open_default() {
@@ -257,7 +261,11 @@ impl DictionariesView {
                                 }
                             });
 
-                            if ui.small_button("Remove").clicked() {
+                            if ui
+                                .add_enabled(!busy, egui::Button::new("Remove").small())
+                                .on_disabled_hover_text(busy_hint)
+                                .clicked()
+                            {
                                 self.confirm_remove_dir = Some(d.dir_name.clone());
                             }
                             ui.end_row();

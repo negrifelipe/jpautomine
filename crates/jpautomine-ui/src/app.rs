@@ -131,6 +131,11 @@ impl JpAutoMineApp {
                 UiMessage::BatchExportDone => {
                     self.mine.handle_batch_export_done(&mut self.state);
                 }
+                UiMessage::BusyLabelUpdate(label) => {
+                    if self.state.busy_label.is_some() {
+                        self.state.busy_label = Some(label);
+                    }
+                }
             }
         }
     }
@@ -181,7 +186,14 @@ impl eframe::App for JpAutoMineApp {
 
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
                     ui.add_space(8.0);
-                    if ui.button("Run Setup Wizard").clicked() {
+                    if ui
+                        .add_enabled(
+                            self.state.busy_label.is_none(),
+                            egui::Button::new("Run Setup Wizard"),
+                        )
+                        .on_disabled_hover_text("Wait for the current operation to finish.")
+                        .clicked()
+                    {
                         self.state.show_onboarding = true;
                     }
                     let theme_label = match self.state.theme {
@@ -211,6 +223,37 @@ impl eframe::App for JpAutoMineApp {
             });
 
         egui::CentralPanel::default().show(ui, |ui| {
+            if let Some(label) = self.state.busy_label.clone() {
+                egui::Frame::group(ui.style())
+                    .stroke(egui::Stroke::new(1.5, egui::Color32::from_rgb(220, 165, 50)))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.strong(&label);
+                        });
+                        if let Some((dl, Some(total))) = self.state.download_progress
+                            && total > 0
+                        {
+                            ui.add(
+                                egui::ProgressBar::new((dl as f32 / total as f32).clamp(0.0, 1.0))
+                                    .show_percentage(),
+                            );
+                        } else if let Some((cur, total, word)) = &self.mine.media_progress
+                            && *total > 0
+                        {
+                            let frac = (*cur as f32 / *total as f32).clamp(0.0, 1.0);
+                            ui.add(
+                                egui::ProgressBar::new(frac)
+                                    .text(format!("{cur}/{total} Extracting media: {word}")),
+                            );
+                        }
+                        ui.colored_label(
+                            egui::Color32::from_rgb(220, 175, 80),
+                            "Operation in progress — please wait for it to finish before making changes.",
+                        );
+                    });
+                ui.add_space(6.0);
+            }
             if let Some((is_err, msg)) = &self.state.status_banner {
                 let color = if *is_err {
                     egui::Color32::from_rgb(220, 80, 80)

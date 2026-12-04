@@ -64,19 +64,25 @@ impl MineView {
     pub fn handle_mining_event(&mut self, ev: MiningEvent, state: &mut AppState) {
         match ev {
             MiningEvent::SubtitlesParsed { source, line_count } => {
-                state.busy_label = Some(format!("Parsed {line_count} lines from {source}..."));
+                if state.busy_label.is_some() {
+                    state.busy_label = Some(format!("Parsed {line_count} lines from {source}..."));
+                }
             }
             MiningEvent::KnownWordsLoaded { count } => {
-                state.busy_label = Some(format!("Loaded {count} known words; filtering..."));
+                if state.busy_label.is_some() {
+                    state.busy_label = Some(format!("Loaded {count} known words; filtering..."));
+                }
             }
             MiningEvent::CandidatesFiltered {
                 total_lines,
                 candidate_count,
                 after_frequency_count,
             } => {
-                state.busy_label = Some(format!(
-                    "Filtered {total_lines} lines -> {candidate_count} i+1 -> {after_frequency_count} after frequency"
-                ));
+                if state.busy_label.is_some() {
+                    state.busy_label = Some(format!(
+                        "Filtered {total_lines} lines -> {candidate_count} i+1 -> {after_frequency_count} after frequency"
+                    ));
+                }
             }
             MiningEvent::MediaProgress {
                 current,
@@ -240,6 +246,9 @@ impl MineView {
         ui.label("Drop video files, subtitle files, or a season folder below to mine i+1 sentences into Anki.");
         ui.add_space(6.0);
 
+        let busy = state.busy_label.is_some();
+        let busy_hint = "Wait for the current operation to finish.";
+
         // Handle dropped files anywhere on the window while in Mine tab.
         let dropped: Vec<PathBuf> = ui.ctx().input(|i| {
             i.raw
@@ -248,7 +257,7 @@ impl MineView {
                 .map(|f| f.path().to_path_buf())
                 .collect()
         });
-        if !dropped.is_empty() {
+        if !busy && !dropped.is_empty() {
             self.add_paths(dropped, state);
         }
         let hovering_files = ui.ctx().input(|i| !i.raw.hovered_files.is_empty());
@@ -263,7 +272,10 @@ impl MineView {
             .stroke(drop_stroke)
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    if ui.button("Select File(s)...").clicked()
+                    if ui
+                        .add_enabled(!busy, egui::Button::new("Select File(s)..."))
+                        .on_disabled_hover_text(busy_hint)
+                        .clicked()
                         && let Some(paths) = rfd::FileDialog::new()
                             .add_filter(
                                 "Media & Subtitles",
@@ -273,13 +285,17 @@ impl MineView {
                     {
                         self.add_paths(paths, state);
                     }
-                    if ui.button("Select Folder...").clicked()
+                    if ui
+                        .add_enabled(!busy, egui::Button::new("Select Folder..."))
+                        .on_disabled_hover_text(busy_hint)
+                        .clicked()
                         && let Some(folder) = rfd::FileDialog::new().pick_folder()
                     {
                         self.add_paths(vec![folder], state);
                     }
                     if ui
-                        .add_enabled(!self.jobs.is_empty(), egui::Button::new("Clear Queue"))
+                        .add_enabled(!busy && !self.jobs.is_empty(), egui::Button::new("Clear Queue"))
+                        .on_disabled_hover_text(busy_hint)
                         .clicked()
                     {
                         self.jobs.clear();
@@ -355,14 +371,21 @@ impl MineView {
                                 ui.label(v_label);
                                 ui.label(format!("↔ {s_label}"));
                                 ui.horizontal(|ui| {
-                                    if ui.small_button("Set Sub...").clicked()
+                                    if ui
+                                        .add_enabled(!busy, egui::Button::new("Set Sub...").small())
+                                        .on_disabled_hover_text(busy_hint)
+                                        .clicked()
                                         && let Some(sub) = rfd::FileDialog::new()
                                             .add_filter("Subtitles", &["ass", "ssa", "srt", "vtt"])
                                             .pick_file()
                                     {
                                         job.subtitle_path = Some(sub);
                                     }
-                                    if ui.small_button("×").clicked() {
+                                    if ui
+                                        .add_enabled(!busy, egui::Button::new("×").small())
+                                        .on_disabled_hover_text(busy_hint)
+                                        .clicked()
+                                    {
                                         remove_idx = Some(idx);
                                     }
                                 });
@@ -378,7 +401,6 @@ impl MineView {
         }
 
         ui.add_space(6.0);
-        let busy = state.busy_label.is_some();
         ui.horizontal(|ui| {
             if ui
                 .add_enabled(
@@ -406,22 +428,6 @@ impl MineView {
                 }
             }
         });
-
-        if let Some(label) = &state.busy_label {
-            ui.add_space(4.0);
-            ui.label(label);
-            if let Some((cur, total, word)) = &self.media_progress
-                && *total > 0
-            {
-                let frac = (*cur as f32 / *total as f32).clamp(0.0, 1.0);
-                ui.add(
-                    egui::ProgressBar::new(frac)
-                        .text(format!("{cur}/{total} Extracting media: {word}")),
-                );
-            } else {
-                ui.spinner();
-            }
-        }
 
         if !self.warnings.is_empty() {
             ui.add_space(4.0);
@@ -486,13 +492,16 @@ impl MineView {
                             ui.checkbox(&mut r.selected, "");
                         });
                         row.col(|ui| {
-                            ui.label(&r.episode_name);
+                            ui.add(egui::Label::new(&r.episode_name).truncate())
+                                .on_hover_text(&r.episode_name);
                         });
                         row.col(|ui| {
-                            ui.label(&r.card.expression);
+                            ui.add(egui::Label::new(&r.card.expression).truncate())
+                                .on_hover_text(&r.card.expression);
                         });
                         row.col(|ui| {
-                            ui.label(&r.card.reading);
+                            ui.add(egui::Label::new(&r.card.reading).truncate())
+                                .on_hover_text(&r.card.reading);
                         });
                         row.col(|ui| {
                             let f = if r.card.frequency_rank.is_empty() {
@@ -503,7 +512,8 @@ impl MineView {
                             ui.label(f);
                         });
                         row.col(|ui| {
-                            ui.label(&r.card.sentence);
+                            ui.add(egui::Label::new(&r.card.sentence).truncate())
+                                .on_hover_text(&r.card.sentence);
                         });
                     });
                 });

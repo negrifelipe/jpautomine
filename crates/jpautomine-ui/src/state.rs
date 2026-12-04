@@ -65,6 +65,7 @@ pub enum UiMessage {
         result: Result<ExportResult, String>,
     },
     BatchExportDone,
+    BusyLabelUpdate(String),
 }
 
 pub struct AppState {
@@ -312,25 +313,38 @@ impl AppState {
         let ctx = ctx.clone();
 
         self.runtime.spawn(async move {
-            let mut mgr = match DictionaryManager::open_default() {
-                Ok(m) => m,
-                Err(e) => {
-                    let _ = tx.send(UiMessage::LocalDictImportFinished {
-                        imported: 0,
-                        errors: vec![format!("{e:#}")],
-                    });
-                    ctx.request_repaint();
-                    return;
+            let tx_blocking = tx.clone();
+            let ctx_blocking = ctx.clone();
+            let (imported, errors) = tokio::task::spawn_blocking(move || {
+                let mut mgr = match DictionaryManager::open_default() {
+                    Ok(m) => m,
+                    Err(e) => {
+                        return (0usize, vec![format!("{e:#}")]);
+                    }
+                };
+                let total = paths.len();
+                let mut imported = 0usize;
+                let mut errors = Vec::new();
+                for (idx, path) in paths.into_iter().enumerate() {
+                    let name = path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("archive.zip");
+                    let _ = tx_blocking.send(UiMessage::BusyLabelUpdate(format!(
+                        "[{}/{total}] Importing {name}...",
+                        idx + 1
+                    )));
+                    ctx_blocking.request_repaint();
+                    match mgr.import_zip(&path, low_ram) {
+                        Ok(_) => imported += 1,
+                        Err(e) => errors.push(format!("{}: {e:#}", path.display())),
+                    }
                 }
-            };
-            let mut imported = 0usize;
-            let mut errors = Vec::new();
-            for path in paths {
-                match mgr.import_zip(&path, low_ram) {
-                    Ok(_) => imported += 1,
-                    Err(e) => errors.push(format!("{}: {e:#}", path.display())),
-                }
-            }
+                (imported, errors)
+            })
+            .await
+            .unwrap_or_else(|e| (0, vec![format!("Import task panicked: {e}")]));
+
             let _ = tx.send(UiMessage::LocalDictImportFinished { imported, errors });
             ctx.request_repaint();
         });
@@ -351,7 +365,7 @@ impl AppState {
             let (ev_tx, mut ev_rx) = tokio::sync::mpsc::channel(64);
             let tx_ev = tx.clone();
             let ctx_ev = ctx.clone();
-            tokio::spawn(async move {
+            let forwarder = tokio::spawn(async move {
                 while let Some(ev) = ev_rx.recv().await {
                     let _ = tx_ev.send(UiMessage::MiningEvent(ev));
                     ctx_ev.request_repaint();
@@ -374,6 +388,8 @@ impl AppState {
                 });
                 ctx.request_repaint();
             }
+            drop(ev_tx);
+            let _ = forwarder.await;
             let _ = tx.send(UiMessage::BatchPreviewDone);
             ctx.request_repaint();
         });
@@ -399,7 +415,7 @@ impl AppState {
             let (ev_tx, mut ev_rx) = tokio::sync::mpsc::channel(64);
             let tx_ev = tx.clone();
             let ctx_ev = ctx.clone();
-            tokio::spawn(async move {
+            let forwarder = tokio::spawn(async move {
                 while let Some(ev) = ev_rx.recv().await {
                     let _ = tx_ev.send(UiMessage::MiningEvent(ev));
                     ctx_ev.request_repaint();
@@ -426,6 +442,8 @@ impl AppState {
                 });
                 ctx.request_repaint();
             }
+            drop(ev_tx);
+            let _ = forwarder.await;
             let _ = tx.send(UiMessage::BatchExportDone);
             ctx.request_repaint();
         });

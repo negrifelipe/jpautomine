@@ -126,10 +126,17 @@ impl ConfigView {
             });
 
         ui.separator();
+        let busy = state.busy_label.is_some();
+        let busy_hint = "Wait for the current operation to finish.";
         ui.horizontal(|ui| {
             let dirty = state.is_config_dirty() || self.ignored_words_dirty;
             if ui
-                .add_enabled(dirty, egui::Button::new("Save Settings"))
+                .add_enabled(dirty && !busy, egui::Button::new("Save Settings"))
+                .on_disabled_hover_text(if busy {
+                    busy_hint
+                } else {
+                    "No unsaved changes."
+                })
                 .clicked()
             {
                 state.save_config();
@@ -425,13 +432,24 @@ impl ConfigView {
             }
         });
 
+        let busy = state.busy_label.is_some();
+        let busy_hint = "Wait for the current operation to finish.";
+
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             ui.label("Download Sudachi V1:");
-            if ui.button("Core (~65 MB)").clicked() {
+            if ui
+                .add_enabled(!busy, egui::Button::new("Core (~65 MB)"))
+                .on_disabled_hover_text(busy_hint)
+                .clicked()
+            {
                 state.spawn_download_sudachi(ctx, SudachiDictVariant::Core);
             }
-            if ui.button("Full (~100 MB)").clicked() {
+            if ui
+                .add_enabled(!busy, egui::Button::new("Full (~100 MB)"))
+                .on_disabled_hover_text(busy_hint)
+                .clicked()
+            {
                 state.spawn_download_sudachi(ctx, SudachiDictVariant::Full);
             }
         });
@@ -448,7 +466,11 @@ impl ConfigView {
         });
 
         ui.add_space(8.0);
-        if ui.button("Re-run Setup Wizard").clicked() {
+        if ui
+            .add_enabled(!busy, egui::Button::new("Re-run Setup Wizard"))
+            .on_disabled_hover_text(busy_hint)
+            .clicked()
+        {
             self.rerun_wizard_requested = true;
         }
     }
