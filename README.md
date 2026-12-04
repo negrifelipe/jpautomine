@@ -59,3 +59,24 @@ Map your Anki Note Type field names (left) to `jpautomine` `CardData` keys (righ
 * `sentence_audio`
 * `picture`
 * `source_filename`
+
+### Yomitan Tokens & `compact_glossaries`
+
+`[field_mapping]` also supports **all standard Yomitan term markers** (either as bare keys or `{marker}` templates), including:
+
+* `glossary`, `glossary-brief`, `glossary-no-dictionary`, `glossary-plain`, `glossary-first`, `glossary-first-brief`
+* `single-glossary-<dict-slug>`, `single-glossary-<dict-slug>-brief`, `single-glossary-<dict-slug>-no-dictionary`, `single-glossary-<dict-slug>-plain`
+* `single-frequency-number-<dict-slug>`, `single-frequency-<dict-slug>`, `frequency-harmonic-rank`, `frequency-average-rank`
+* `pitch-accents`, `pitch-accent-positions`, `pitch-accent-categories`, `pitch-accent-graphs`
+* `furigana`, `furigana-plain`, `cloze-prefix`, `cloze-body`, `cloze-body-kana`, `cloze-suffix`, `part-of-speech`, `tags`
+
+Run `jpautomine dict list` to see the exact `<dict-slug>` for each installed dictionary.
+
+To enable Yomitan's **Compact glossaries** (` | ` separator instead of `<ul><li>...</li></ul>`):
+
+```toml
+[glossary]
+compact_glossaries = true
+compact_tags = false
+```
+

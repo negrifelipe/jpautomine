@@ -177,10 +177,17 @@ async fn main() -> Result<()> {
                 } else {
                     for d in dicts {
                         let status = if d.enabled { "enabled" } else { "disabled" };
+                        let slug = jpautomine_core::card::dict_kebab_case(&d.title);
                         println!(
                             "- {} [{}] (terms={}, freq={}, pitch={}, kanji={})",
                             d.title, status, d.terms, d.freq, d.pitch, d.kanji
                         );
+                        if d.terms > 0 {
+                            println!("    glossary markers: single-glossary-{slug}, single-glossary-{slug}-brief");
+                        }
+                        if d.freq > 0 {
+                            println!("    frequency marker: single-frequency-number-{slug}");
+                        }
                     }
                 }
             }
