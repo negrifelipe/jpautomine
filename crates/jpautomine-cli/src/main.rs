@@ -218,6 +218,22 @@ async fn main() -> Result<()> {
         } => {
             let jobs = batch::discover_mining_jobs(&path, sub.as_deref())?;
             let total_jobs = jobs.len();
+            if total_jobs > 1 {
+                println!("Batch pairing ({total_jobs} episodes):");
+                for (i, (v, s)) in jobs.iter().enumerate() {
+                    let v_name = v
+                        .as_ref()
+                        .and_then(|p| p.file_name())
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("-");
+                    let s_name = s
+                        .as_ref()
+                        .and_then(|p| p.file_name())
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("[embedded]");
+                    println!("  {}. {} <-> {}", i + 1, v_name, s_name);
+                }
+            }
             let mut failures = 0usize;
 
             for (idx, (video_path, subtitle_path)) in jobs.into_iter().enumerate() {

@@ -17,6 +17,7 @@ tracing-subscriber.workspace = true
 clap.workspace = true
 indicatif.workspace = true
 comfy-table.workspace = true
+regex.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

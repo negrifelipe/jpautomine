@@ -36,7 +36,7 @@ jpautomine mine episode01.mkv --dry-run
 # 4. Mine a single video (auto-detects sibling or embedded Japanese subtitles)
 jpautomine mine episode01.mkv
 
-# 5. Mine a full season directory
+# 5. Mine a full season directory (auto-pairs subtitles by stem or episode number)
 jpautomine mine ./season1/ --deck "Japanese::Mining"
 ```
 
