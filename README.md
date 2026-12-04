@@ -27,7 +27,7 @@ Automated Japanese sentence mining from video & subtitle files into **Anki** via
 
 ## Download
 
-Pre-built binaries for **Windows (`x86_64`)**, **Linux (`x86_64`)**, and **macOS (Apple Silicon `arm64` & Intel `x86_64`)** are available on the [GitHub Releases](../../releases) page. Each archive bundles both `jpautomine-ui` (GUI) and `jpautomine` (CLI) along with `SHA256SUMS.txt`.
+Pre-built binaries for **Windows (`x86_64`)**, **Linux (`x86_64`)**, and **macOS (Apple Silicon `arm64` & Intel `x86_64`)** are available on the [GitHub Releases](../../releases) page. Separate archives are provided for the desktop GUI (`jpautomine-ui-*`) and the CLI (`jpautomine-cli-*`), along with `SHA256SUMS.txt`.
 
 Or build from source:
 

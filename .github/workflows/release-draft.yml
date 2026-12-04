@@ -123,7 +123,7 @@ jobs:
         shell: bash
         run: cargo build --release --locked -p jpautomine-cli -p jpautomine-ui
 
-      - name: Package Unix archive
+      - name: Package Unix archives
         if: matrix.archive == 'tar.gz'
         shell: bash
         env:
@@ -131,14 +131,20 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
-          pkg_dir="jpautomine-${TAG}-${TARGET}"
-          mkdir -p "staging/${pkg_dir}" artifacts
-          cp target/release/jpautomine "staging/${pkg_dir}/"
-          cp target/release/jpautomine-ui "staging/${pkg_dir}/"
-          cp README.md LICENSE "staging/${pkg_dir}/"
-          tar -czf "artifacts/${pkg_dir}.tar.gz" -C staging "${pkg_dir}"
+          mkdir -p artifacts
+          cli_dir="jpautomine-cli-${TAG}-${TARGET}"
+          mkdir -p "staging/${cli_dir}"
+          cp target/release/jpautomine "staging/${cli_dir}/"
+          cp README.md LICENSE "staging/${cli_dir}/"
+          tar -czf "artifacts/${cli_dir}.tar.gz" -C staging "${cli_dir}"
 
-      - name: Package Windows archive
+          ui_dir="jpautomine-ui-${TAG}-${TARGET}"
+          mkdir -p "staging/${ui_dir}"
+          cp target/release/jpautomine-ui "staging/${ui_dir}/"
+          cp README.md LICENSE "staging/${ui_dir}/"
+          tar -czf "artifacts/${ui_dir}.tar.gz" -C staging "${ui_dir}"
+
+      - name: Package Windows archives
         if: matrix.archive == 'zip'
         shell: pwsh
         env:
@@ -146,12 +152,19 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: |
           $ErrorActionPreference = "Stop"
-          $pkgDir = "jpautomine-$env:TAG-$env:TARGET"
-          New-Item -ItemType Directory -Force -Path "staging\$pkgDir", "artifacts" | Out-Null
-          Copy-Item "target\release\jpautomine.exe" "staging\$pkgDir\"
-          Copy-Item "target\release\jpautomine-ui.exe" "staging\$pkgDir\"
-          Copy-Item "README.md", "LICENSE" "staging\$pkgDir\"
-          Compress-Archive -Path "staging\$pkgDir" -DestinationPath "artifacts\$pkgDir.zip" -Force
+          New-Item -ItemType Directory -Force -Path "artifacts" | Out-Null
+
+          $cliDir = "jpautomine-cli-$env:TAG-$env:TARGET"
+          New-Item -ItemType Directory -Force -Path "staging\$cliDir" | Out-Null
+          Copy-Item "target\release\jpautomine.exe" "staging\$cliDir\"
+          Copy-Item "README.md", "LICENSE" "staging\$cliDir\"
+          Compress-Archive -Path "staging\$cliDir" -DestinationPath "artifacts\$cliDir.zip" -Force
+
+          $uiDir = "jpautomine-ui-$env:TAG-$env:TARGET"
+          New-Item -ItemType Directory -Force -Path "staging\$uiDir" | Out-Null
+          Copy-Item "target\release\jpautomine-ui.exe" "staging\$uiDir\"
+          Copy-Item "README.md", "LICENSE" "staging\$uiDir\"
+          Compress-Archive -Path "staging\$uiDir" -DestinationPath "artifacts\$uiDir.zip" -Force
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
