@@ -1,3 +1,5 @@
+mod batch;
+
 use std::path::PathBuf;
 
 use anyhow::Result;
@@ -116,41 +118,52 @@ async fn main() -> Result<()> {
             deck,
             dry_run,
         } => {
-            let (video_path, subtitle_path) = if is_subtitle_file(&path) {
-                (None, Some(path))
-            } else {
-                (Some(path), sub)
-            };
+            let jobs = batch::discover_mining_jobs(&path, sub.as_deref())?;
+            let total_jobs = jobs.len();
+            let mut failures = 0usize;
 
-            let req = MineRequest {
-                video_path,
-                subtitle_path,
-                deck_override: deck,
-                dry_run,
-            };
-            let summary = run_mining_pipeline(&config, &req, None).await?;
-            println!(
-                "Processed '{}': {} subtitle lines, {} candidates, {} created, {} skipped",
-                summary.source_name,
-                summary.subtitle_lines,
-                summary.candidates.len(),
-                summary.notes_created,
-                summary.notes_skipped
-            );
+            for (idx, (video_path, subtitle_path)) in jobs.into_iter().enumerate() {
+                if total_jobs > 1 {
+                    let label = video_path
+                        .as_ref()
+                        .or(subtitle_path.as_ref())
+                        .and_then(|p| p.file_name())
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("episode");
+                    println!("\n[{}/{}] Mining {label}...", idx + 1, total_jobs);
+                }
+
+                let req = MineRequest {
+                    video_path,
+                    subtitle_path,
+                    deck_override: deck.clone(),
+                    dry_run,
+                };
+                match run_mining_pipeline(&config, &req, None).await {
+                    Ok(summary) => {
+                        println!(
+                            "Processed '{}': {} subtitle lines, {} candidates, {} created, {} skipped",
+                            summary.source_name,
+                            summary.subtitle_lines,
+                            summary.candidates.len(),
+                            summary.notes_created,
+                            summary.notes_skipped
+                        );
+                    }
+                    Err(err) => {
+                        eprintln!("Error mining episode {}: {err:#}", idx + 1);
+                        failures += 1;
+                    }
+                }
+            }
+
+            if failures > 0 {
+                anyhow::bail!("{failures} episode(s) failed during batch mining");
+            }
         }
     }
 
     Ok(())
-}
-
-fn is_subtitle_file(path: &std::path::Path) -> bool {
-    matches!(
-        path.extension()
-            .and_then(|e| e.to_str())
-            .map(|s| s.to_ascii_lowercase())
-            .as_deref(),
-        Some("ass" | "ssa" | "srt" | "vtt")
-    )
 }
 
 pub fn suggest_card_key(anki_field: &str) -> &'static str {
