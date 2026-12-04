@@ -123,6 +123,18 @@ compact_tags = false
 
 Customize subtitle cleaning (speaker parentheses, `[...]` brackets, `《》`/`＞` dialogue brackets, `♪` music symbols, `{...}` braces, all-uppercase lines, custom regexes) and automatic merging of continuation cues ending with `➨` / `➡` / `→` in `config.toml` under `[subtitles]` or in **Settings → Subtitles**.
 
+### Subtitle Alignment & Auto-Sync
+
+If your external Japanese subtitles don't line up with your video (for example, subtitles from a broadcast/Netflix release paired with a different `.mkv`), `jpautomine` includes built-in alignment powered by `alass-core` plus per-episode manual shifting:
+
+* **Auto-Sync Modes** (`sync_mode` in `[subtitles]`, **Auto-Sync** dropdown in the Mine tab, or `--auto-sync` / `--sync` in the CLI):
+  * `off` *(default)*: Uses subtitle timestamps as-is. Fastest option when your subtitles already match the video.
+  * `auto` *(recommended when out of sync)*: First looks for an embedded dialogue subtitle track inside the video (e.g. an English track) and aligns to it; if none exists, falls back to detecting spoken dialogue in the video's audio track.
+  * `reference-sub`: Aligns only against an embedded subtitle track in the video (or `--ref-sub`).
+  * `audio`: Aligns directly against spoken dialogue in the video's audio track.
+* **Split Alignment (`sync_no_splits` & `sync_split_penalty`)**: By default (`sync_no_splits = false`, `sync_split_penalty = 7.0`), auto-sync can shift different parts of an episode independently to fix commercial breaks or intro/outro differences. Set `sync_no_splits = true` to force one constant shift across the whole episode.
+* **Per-Episode Manual Offset**: Adjust `Offset (ms)` per episode in the **Mine** tab (or `--sub-offset <MS>` in the CLI). Positive values (`+500`) delay subtitles; negative values (`-1200`) make them appear earlier. Applied after auto-sync.
+
 ## Architecture
 
 * `crates/jpautomine-core`: Pure Rust mining engine (config, `.srt`/`.vtt`/`.ass` parsing, embedded subtitle extraction via `ffprobe`/`ffmpeg`, Sudachi morphological analysis, `i+1` & frequency filtering, `hoshidicts` Yomitan dictionary lookup & structured-content HTML rendering, concurrent FFmpeg media extraction, and AnkiConnect batch upload).

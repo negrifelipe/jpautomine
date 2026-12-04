@@ -430,7 +430,8 @@ impl MineView {
                     }
 
                     ui.add_space(8.0);
-                    ui.label("Auto-Sync:");
+                    ui.label("Auto-Sync:")
+                        .on_hover_text("Automatically re-time external subtitles to match the video. 'Auto' uses embedded subtitles if present, otherwise speech audio.");
                     let sync_label = match self.sync_mode_override {
                         None => format!("Default ({})", state.config.subtitles.sync_mode.display_name()),
                         Some(m) => m.display_name().to_string(),
@@ -490,13 +491,15 @@ impl MineView {
                                 ui.label(v_label);
                                 ui.label(format!("↔ {s_label}"));
                                 ui.horizontal(|ui| {
-                                    ui.label("Offset (ms):");
+                                    let offset_tip = "Manual timing shift for this episode only. Positive (+) delays subtitles; negative (-) makes them earlier. Applied after auto-sync.";
+                                    ui.label("Offset (ms):").on_hover_text(offset_tip);
                                     ui.add_enabled(
                                         !busy,
                                         egui::DragValue::new(&mut job.offset_ms)
                                             .range(-120_000..=120_000)
                                             .speed(50),
                                     )
+                                    .on_hover_text(offset_tip)
                                     .on_disabled_hover_text(busy_hint);
                                 });
                                 ui.horizontal(|ui| {

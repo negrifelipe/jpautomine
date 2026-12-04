@@ -396,6 +396,8 @@ impl ConfigView {
         ui.add_space(6.0);
         egui::Frame::group(ui.style()).show(ui, |ui| {
             ui.strong("Subtitle Auto-Sync (alass)");
+            ui.label("Automatically aligns external subtitles that are out of sync with your video (for example, when using Japanese subtitles from a different release).");
+            ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.label("Auto-Sync Mode:");
                 egui::ComboBox::from_id_salt("cfg_sub_sync_mode")
@@ -412,18 +414,37 @@ impl ConfigView {
                         }
                     });
             });
+            let mode_desc = match sub.sync_mode {
+                SubtitleSyncMode::Off => {
+                    "Use subtitle timestamps as-is (fastest; choose this if your subtitles already match the video)."
+                }
+                SubtitleSyncMode::Auto => {
+                    "Recommended when subtitles are out of sync. Aligns against an embedded subtitle track in the video (e.g. English subs) if available, or falls back to the video's speech audio."
+                }
+                SubtitleSyncMode::ReferenceSub => {
+                    "Aligns your Japanese subtitles against an embedded subtitle track inside the video (very fast and accurate when the video includes timed subtitles)."
+                }
+                SubtitleSyncMode::Audio => {
+                    "Aligns subtitles directly to spoken dialogue in the video's audio track (useful when the video has no embedded subtitle tracks)."
+                }
+            };
+            ui.weak(mode_desc);
+            ui.add_space(4.0);
             ui.checkbox(
                 &mut sub.sync_no_splits,
                 "Single global offset only (disable split alignment)",
-            );
+            )
+            .on_hover_text("Shifts the entire subtitle file by one fixed amount. Leave unchecked to also fix timing jumps after commercial breaks or intro/outro differences.");
             ui.horizontal(|ui| {
-                ui.label("Split penalty:");
+                let penalty_tip = "Controls how easily auto-sync splits the timeline for commercial breaks or scene cuts (default 7). Higher values keep fewer splits; lower values allow more frequent timing adjustments.";
+                ui.label("Split penalty:").on_hover_text(penalty_tip);
                 ui.add_enabled(
                     !sub.sync_no_splits,
                     egui::DragValue::new(&mut sub.sync_split_penalty)
                         .range(1.0..=100.0)
                         .speed(0.5),
-                );
+                )
+                .on_hover_text(penalty_tip);
             });
         });
 
