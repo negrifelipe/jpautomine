@@ -1,0 +1,213 @@
+use std::collections::{BTreeMap, HashSet};
+use std::path::Path;
+
+use anyhow::{Context, Result};
+
+use crate::config::FilterConfig;
+use crate::subtitles::SubtitleLine;
+use crate::tokenizer::filter::{highlight_token_in_sentence, is_content_token};
+use crate::tokenizer::{Token, Tokenizer};
+
+#[derive(Debug, Clone)]
+pub struct MiningCandidate {
+    pub line: SubtitleLine,
+    pub target_token: Token,
+    pub sentence_highlighted: String,
+}
+
+/// Loads ignored words from `path` (one word per line, `#` comments and blank lines skipped).
+/// Returns an empty set if the file does not exist.
+pub fn load_ignored_words(path: &Path) -> Result<HashSet<String>> {
+    if !path.exists() {
+        return Ok(HashSet::new());
+    }
+    let content = std::fs::read_to_string(path)
+        .with_context(|| format!("failed to read ignored words file {}", path.display()))?;
+    let mut set = HashSet::new();
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        set.insert(trimmed.to_string());
+    }
+    Ok(set)
+}
+
+fn is_token_known(
+    token: &Token,
+    known_words: &HashSet<String>,
+    ignored_words: &HashSet<String>,
+) -> bool {
+    let in_set = |set: &HashSet<String>| {
+        set.contains(&token.lemma)
+            || set.contains(&token.surface)
+            || set.contains(&token.normalized_form)
+    };
+    in_set(known_words) || in_set(ignored_words)
+}
+
+/// Selects mining candidates from `lines` using POS filtering, `i+1` rule,
+/// known/ignored word sets, and episode-wide lemma deduplication.
+pub fn select_candidates(
+    lines: &[SubtitleLine],
+    tokenizer: &dyn Tokenizer,
+    known_words: &HashSet<String>,
+    ignored_words: &HashSet<String>,
+    filters: &FilterConfig,
+) -> Result<Vec<MiningCandidate>> {
+    let mut seen_lemmas: HashSet<String> = HashSet::new();
+    let mut candidates = Vec::new();
+
+    for line in lines {
+        let char_len = line.text.chars().count();
+        if char_len < filters.min_sentence_chars || char_len > filters.max_sentence_chars {
+            continue;
+        }
+
+        let tokens = tokenizer.tokenize(&line.text)?;
+
+        // Group unknown content tokens by lemma (preserving first occurrence order).
+        let mut unique_unknowns: BTreeMap<String, Token> = BTreeMap::new();
+        let mut ordered_lemmas: Vec<String> = Vec::new();
+
+        for token in tokens {
+            if !is_content_token(&token, filters.exclude_proper_nouns) {
+                continue;
+            }
+            if is_token_known(&token, known_words, ignored_words) {
+                continue;
+            }
+            if !unique_unknowns.contains_key(&token.lemma) {
+                ordered_lemmas.push(token.lemma.clone());
+                unique_unknowns.insert(token.lemma.clone(), token);
+            }
+        }
+
+        if ordered_lemmas.is_empty() {
+            continue;
+        }
+        if filters.only_i_plus_one && ordered_lemmas.len() != 1 {
+            continue;
+        }
+
+        for lemma in ordered_lemmas {
+            if seen_lemmas.contains(&lemma) {
+                continue;
+            }
+            if let Some(target_token) = unique_unknowns.remove(&lemma) {
+                seen_lemmas.insert(lemma);
+                let sentence_highlighted = highlight_token_in_sentence(&line.text, &target_token);
+                candidates.push(MiningCandidate {
+                    line: line.clone(),
+                    target_token,
+                    sentence_highlighted,
+                });
+            }
+        }
+    }
+
+    Ok(candidates)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    struct MockTokenizer {
+        map: HashMap<String, Vec<Token>>,
+    }
+
+    impl Tokenizer for MockTokenizer {
+        fn tokenize(&self, text: &str) -> Result<Vec<Token>> {
+            Ok(self.map.get(text).cloned().unwrap_or_default())
+        }
+    }
+
+    fn tok(surface: &str, lemma: &str, pos0: &str) -> Token {
+        Token {
+            surface: surface.into(),
+            lemma: lemma.into(),
+            normalized_form: lemma.into(),
+            reading_katakana: String::new(),
+            reading_hiragana: String::new(),
+            pos: vec![pos0.into()],
+            char_start: 0,
+            char_end: 0,
+            byte_start: 0,
+            byte_end: 0,
+        }
+    }
+
+    fn line(idx: usize, text: &str) -> SubtitleLine {
+        SubtitleLine {
+            index: idx,
+            start_ms: idx as u64 * 1000,
+            end_ms: (idx as u64 + 1) * 1000,
+            text: text.into(),
+        }
+    }
+
+    #[test]
+    fn enforces_i_plus_one_and_episode_deduplication() {
+        let mut map = HashMap::new();
+        // 0 unknowns -> skipped
+        map.insert(" known ".into(), vec![tok("猫", "猫", "名詞")]);
+        // 1 unknown (repeated twice) -> accepted
+        map.insert(
+            "犬と犬".into(),
+            vec![
+                tok("犬", "犬", "名詞"),
+                tok("と", "と", "助詞"),
+                tok("犬", "犬", "名詞"),
+            ],
+        );
+        // 2 unknowns -> skipped when only_i_plus_one = true
+        map.insert(
+            "鳥と魚".into(),
+            vec![
+                tok("鳥", "鳥", "名詞"),
+                tok("と", "と", "助詞"),
+                tok("魚", "魚", "名詞"),
+            ],
+        );
+        // Duplicate of 犬 later in episode -> deduplicated
+        map.insert("犬が走る".into(), vec![tok("犬", "犬", "名詞")]);
+
+        let tokenizer = MockTokenizer { map };
+        let known: HashSet<String> = ["猫".into()].into_iter().collect();
+        let ignored: HashSet<String> = HashSet::new();
+        let filters = FilterConfig::default();
+
+        let lines = vec![
+            line(0, " known "),
+            line(1, "犬と犬"),
+            line(2, "鳥と魚"),
+            line(3, "犬が走る"),
+        ];
+
+        let res = select_candidates(&lines, &tokenizer, &known, &ignored, &filters).unwrap();
+        assert_eq!(res.len(), 1);
+        assert_eq!(res[0].target_token.lemma, "犬");
+    }
+
+    #[test]
+    fn respects_ignored_words_and_non_i_plus_one_mode() {
+        let mut map = HashMap::new();
+        map.insert(
+            "鳥と魚".into(),
+            vec![tok("鳥", "鳥", "名詞"), tok("魚", "魚", "名詞")],
+        );
+        let tokenizer = MockTokenizer { map };
+        let known = HashSet::new();
+        let ignored: HashSet<String> = ["鳥".into()].into_iter().collect();
+        let mut filters = FilterConfig::default();
+        filters.only_i_plus_one = true;
+
+        let lines = vec![line(0, "鳥と魚")];
+        let res = select_candidates(&lines, &tokenizer, &known, &ignored, &filters).unwrap();
+        assert_eq!(res.len(), 1);
+        assert_eq!(res[0].target_token.lemma, "魚");
+    }
+}
