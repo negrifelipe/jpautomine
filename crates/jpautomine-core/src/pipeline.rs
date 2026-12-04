@@ -1,5 +1,5 @@
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use tokio::sync::mpsc;
@@ -33,6 +33,55 @@ pub struct MineSummary {
     pub notes_skipped: usize,
 }
 
+#[derive(Debug, Clone)]
+pub struct AnalysisResult {
+    pub source_name: String,
+    pub source_stem: String,
+    pub subtitle_lines: usize,
+    pub candidates: Vec<CardData>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ExportResult {
+    pub notes_created: usize,
+    pub notes_skipped: usize,
+}
+
+pub async fn analyze_mining_candidates(
+    config: &Config,
+    req: &MineRequest,
+    events: Option<mpsc::Sender<MiningEvent>>,
+) -> Result<AnalysisResult> {
+    let anki = AnkiClient::new(&config.anki.url);
+    let tokenizer = SudachiTokenizer::from_config(config)?;
+    let dict_mgr = DictionaryManager::open_default()?;
+    let dict = dict_mgr.load_engine()?;
+    analyze_mining_candidates_with_deps(config, req, &anki, &tokenizer, &dict, events).await
+}
+
+pub async fn export_cards_to_anki(
+    config: &Config,
+    cards: &mut [CardData],
+    video_path: Option<&Path>,
+    source_name: &str,
+    source_stem: &str,
+    deck_override: Option<&str>,
+    events: Option<mpsc::Sender<MiningEvent>>,
+) -> Result<ExportResult> {
+    let anki = AnkiClient::new(&config.anki.url);
+    export_cards_to_anki_with_deps(
+        config,
+        cards,
+        video_path,
+        source_name,
+        source_stem,
+        deck_override,
+        &anki,
+        events,
+    )
+    .await
+}
+
 pub async fn run_mining_pipeline(
     config: &Config,
     req: &MineRequest,
@@ -53,6 +102,49 @@ pub async fn run_mining_pipeline_with_deps(
     dict: &dyn DictionaryLookup,
     events: Option<mpsc::Sender<MiningEvent>>,
 ) -> Result<MineSummary> {
+    let mut analysis =
+        analyze_mining_candidates_with_deps(config, req, anki, tokenizer, dict, events.clone())
+            .await?;
+
+    if req.dry_run || analysis.candidates.is_empty() {
+        return Ok(MineSummary {
+            source_name: analysis.source_name,
+            subtitle_lines: analysis.subtitle_lines,
+            candidates: analysis.candidates,
+            notes_created: 0,
+            notes_skipped: 0,
+        });
+    }
+
+    let exported = export_cards_to_anki_with_deps(
+        config,
+        &mut analysis.candidates,
+        req.video_path.as_deref(),
+        &analysis.source_name,
+        &analysis.source_stem,
+        req.deck_override.as_deref(),
+        anki,
+        events,
+    )
+    .await?;
+
+    Ok(MineSummary {
+        source_name: analysis.source_name,
+        subtitle_lines: analysis.subtitle_lines,
+        candidates: analysis.candidates,
+        notes_created: exported.notes_created,
+        notes_skipped: exported.notes_skipped,
+    })
+}
+
+pub async fn analyze_mining_candidates_with_deps(
+    config: &Config,
+    req: &MineRequest,
+    anki: &AnkiClient,
+    tokenizer: &dyn Tokenizer,
+    dict: &dyn DictionaryLookup,
+    events: Option<mpsc::Sender<MiningEvent>>,
+) -> Result<AnalysisResult> {
     let emitter = EventEmitter::new(events);
 
     let source_path = req
@@ -101,7 +193,11 @@ pub async fn run_mining_pipeline_with_deps(
     };
 
     let known_words = match anki
-        .collect_known_words(&decks_to_query, &config.anki.known_word_fields)
+        .collect_known_words_with_options(
+            &decks_to_query,
+            &config.anki.known_word_fields,
+            config.anki.ignore_new_cards,
+        )
         .await
     {
         Ok(set) => set,
@@ -173,22 +269,43 @@ pub async fn run_mining_pipeline_with_deps(
         })
         .await;
 
-    if req.dry_run || cards.is_empty() {
-        return Ok(MineSummary {
-            source_name,
-            subtitle_lines,
-            candidates: cards,
+    Ok(AnalysisResult {
+        source_name,
+        source_stem,
+        subtitle_lines,
+        candidates: cards,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn export_cards_to_anki_with_deps(
+    config: &Config,
+    cards: &mut [CardData],
+    video_path: Option<&Path>,
+    source_name: &str,
+    source_stem: &str,
+    deck_override: Option<&str>,
+    anki: &AnkiClient,
+    events: Option<mpsc::Sender<MiningEvent>>,
+) -> Result<ExportResult> {
+    let emitter = EventEmitter::new(events);
+    if cards.is_empty() {
+        return Ok(ExportResult {
             notes_created: 0,
             notes_skipped: 0,
         });
     }
+
+    let target_deck = deck_override
+        .map(str::to_string)
+        .unwrap_or_else(|| config.anki.target_deck.clone());
 
     // Fail fast before running FFmpeg if target deck or [field_mapping] is invalid.
     anki.validate_deck_exists(&target_deck).await?;
     anki.validate_field_mapping(&config.anki.note_type, &config.field_mapping)
         .await?;
 
-    if let Some(video_path) = &req.video_path {
+    if let Some(video_path) = video_path {
         let temp_dir = tempfile::tempdir().context("failed to create temp dir for media")?;
         let jobs: Vec<MediaJob> = cards
             .iter()
@@ -203,7 +320,7 @@ pub async fn run_mining_pipeline_with_deps(
 
         let outputs = extract_media_batch(
             video_path,
-            &source_stem,
+            source_stem,
             &jobs,
             &config.media,
             temp_dir.path(),
@@ -230,7 +347,7 @@ pub async fn run_mining_pipeline_with_deps(
     }
 
     let mut tags = config.anki.tags.clone();
-    tags.push(format!("jpautomine::{}", sanitize_filename_stem(&source_name)));
+    tags.push(format!("jpautomine::{}", sanitize_filename_stem(source_name)));
 
     let payloads: Vec<AnkiNotePayload> = cards
         .iter()
@@ -256,10 +373,7 @@ pub async fn run_mining_pipeline_with_deps(
         })
         .await;
 
-    Ok(MineSummary {
-        source_name,
-        subtitle_lines,
-        candidates: cards,
+    Ok(ExportResult {
         notes_created,
         notes_skipped,
     })

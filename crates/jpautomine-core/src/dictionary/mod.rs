@@ -65,9 +65,22 @@ pub trait DictionaryLookup: Send + Sync {
     fn has_frequency_dicts(&self) -> bool;
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DictionaryCategory {
+    Term,
+    Frequency,
+    Pitch,
+}
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct DictionaryManifest {
     dictionaries: Vec<InstalledDictionary>,
+    #[serde(default)]
+    term_order: Vec<String>,
+    #[serde(default)]
+    freq_order: Vec<String>,
+    #[serde(default)]
+    pitch_order: Vec<String>,
 }
 
 pub struct DictionaryManager {
@@ -94,10 +107,106 @@ impl DictionaryManager {
         } else {
             DictionaryManifest::default()
         };
-        Ok(Self {
+        let mut mgr = Self {
             dicts_dir,
             manifest,
-        })
+        };
+        mgr.reconcile_orders();
+        Ok(mgr)
+    }
+
+    fn reconcile_orders(&mut self) {
+        let dicts = &self.manifest.dictionaries;
+        let reconcile = |order: &mut Vec<String>, pred: fn(&InstalledDictionary) -> bool| {
+            order.retain(|name| dicts.iter().any(|d| d.dir_name == *name && pred(d)));
+            for d in dicts.iter().filter(|d| pred(d)) {
+                if !order.iter().any(|n| n == &d.dir_name) {
+                    order.push(d.dir_name.clone());
+                }
+            }
+        };
+        reconcile(&mut self.manifest.term_order, |d| d.terms > 0);
+        reconcile(&mut self.manifest.freq_order, |d| d.freq > 0);
+        reconcile(&mut self.manifest.pitch_order, |d| d.pitch > 0);
+    }
+
+    pub fn list_by_category(&self, cat: DictionaryCategory) -> Vec<&InstalledDictionary> {
+        let order = match cat {
+            DictionaryCategory::Term => &self.manifest.term_order,
+            DictionaryCategory::Frequency => &self.manifest.freq_order,
+            DictionaryCategory::Pitch => &self.manifest.pitch_order,
+        };
+        order
+            .iter()
+            .filter_map(|name| {
+                self.manifest
+                    .dictionaries
+                    .iter()
+                    .find(|d| d.dir_name == *name)
+            })
+            .collect()
+    }
+
+    pub fn move_in_category(
+        &mut self,
+        cat: DictionaryCategory,
+        dir_name: &str,
+        delta: isize,
+    ) -> Result<()> {
+        self.reconcile_orders();
+        let order = match cat {
+            DictionaryCategory::Term => &mut self.manifest.term_order,
+            DictionaryCategory::Frequency => &mut self.manifest.freq_order,
+            DictionaryCategory::Pitch => &mut self.manifest.pitch_order,
+        };
+        if let Some(pos) = order.iter().position(|n| n == dir_name) {
+            let new_pos = (pos as isize + delta).clamp(0, order.len().saturating_sub(1) as isize) as usize;
+            if new_pos != pos {
+                let item = order.remove(pos);
+                order.insert(new_pos, item);
+                self.save_manifest()?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn set_category_order(
+        &mut self,
+        cat: DictionaryCategory,
+        ordered: Vec<String>,
+    ) -> Result<()> {
+        match cat {
+            DictionaryCategory::Term => self.manifest.term_order = ordered,
+            DictionaryCategory::Frequency => self.manifest.freq_order = ordered,
+            DictionaryCategory::Pitch => self.manifest.pitch_order = ordered,
+        }
+        self.reconcile_orders();
+        self.save_manifest()
+    }
+
+    pub fn set_enabled(&mut self, dir_name: &str, enabled: bool) -> Result<()> {
+        if let Some(d) = self
+            .manifest
+            .dictionaries
+            .iter_mut()
+            .find(|d| d.dir_name == dir_name)
+        {
+            d.enabled = enabled;
+            self.save_manifest()?;
+        }
+        Ok(())
+    }
+
+    pub fn remove(&mut self, dir_name: &str) -> Result<()> {
+        self.manifest
+            .dictionaries
+            .retain(|d| d.dir_name != dir_name);
+        self.reconcile_orders();
+        let path = self.dicts_dir.join(dir_name);
+        if path.is_dir() {
+            let _ = fs::remove_dir_all(&path);
+        }
+        self.save_manifest()
     }
 
     pub fn dicts_dir(&self) -> &Path {
@@ -138,6 +247,7 @@ impl DictionaryManager {
             self.manifest.dictionaries.push(entry.clone());
         }
 
+        self.reconcile_orders();
         self.save_manifest()?;
         Ok(entry)
     }
@@ -154,23 +264,40 @@ impl DictionaryManager {
         let mut query = Query::new();
         let mut has_freq = false;
 
-        for dict in self.manifest.dictionaries.iter().filter(|d| d.enabled) {
+        for dict in self
+            .list_by_category(DictionaryCategory::Term)
+            .into_iter()
+            .filter(|d| d.enabled)
+        {
             let path = self.dicts_dir.join(&dict.dir_name);
-            if !path.is_dir() {
-                continue;
-            }
-            if dict.terms > 0 {
+            if path.is_dir() {
                 query
                     .add_term_dict(&path)
                     .map_err(|e| anyhow::anyhow!("failed to load term dict {}: {e}", dict.title))?;
             }
-            if dict.freq > 0 {
+        }
+
+        for dict in self
+            .list_by_category(DictionaryCategory::Frequency)
+            .into_iter()
+            .filter(|d| d.enabled)
+        {
+            let path = self.dicts_dir.join(&dict.dir_name);
+            if path.is_dir() {
                 query
                     .add_freq_dict(&path)
                     .map_err(|e| anyhow::anyhow!("failed to load freq dict {}: {e}", dict.title))?;
                 has_freq = true;
             }
-            if dict.pitch > 0 {
+        }
+
+        for dict in self
+            .list_by_category(DictionaryCategory::Pitch)
+            .into_iter()
+            .filter(|d| d.enabled)
+        {
+            let path = self.dicts_dir.join(&dict.dir_name);
+            if path.is_dir() {
                 query
                     .add_pitch_dict(&path)
                     .map_err(|e| anyhow::anyhow!("failed to load pitch dict {}: {e}", dict.title))?;
@@ -351,5 +478,53 @@ mod tests {
         assert!(!entry.glossaries.is_empty());
         assert_eq!(entry.frequencies.first().map(|f| f.value), Some(350));
         assert_eq!(entry.pitches.first().map(|p| p.position), Some(2));
+    }
+
+    #[test]
+    fn reorders_enables_and_removes_by_category() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut mgr = DictionaryManager::open(dir.path().to_path_buf()).unwrap();
+        mgr.manifest.dictionaries = vec![
+            InstalledDictionary {
+                title: "DictA".into(),
+                dir_name: "DictA".into(),
+                terms: 10,
+                meta: 0,
+                freq: 0,
+                pitch: 0,
+                kanji: 0,
+                media: 0,
+                enabled: true,
+            },
+            InstalledDictionary {
+                title: "DictB".into(),
+                dir_name: "DictB".into(),
+                terms: 20,
+                meta: 5,
+                freq: 5,
+                pitch: 0,
+                kanji: 0,
+                media: 0,
+                enabled: true,
+            },
+        ];
+        mgr.reconcile_orders();
+        assert_eq!(mgr.list_by_category(DictionaryCategory::Term).len(), 2);
+        assert_eq!(mgr.list_by_category(DictionaryCategory::Frequency).len(), 1);
+
+        mgr.move_in_category(DictionaryCategory::Term, "DictB", -1)
+            .unwrap();
+        let terms: Vec<&str> = mgr
+            .list_by_category(DictionaryCategory::Term)
+            .iter()
+            .map(|d| d.dir_name.as_str())
+            .collect();
+        assert_eq!(terms, vec!["DictB", "DictA"]);
+
+        mgr.set_enabled("DictA", false).unwrap();
+        assert!(!mgr.list().iter().find(|d| d.dir_name == "DictA").unwrap().enabled);
+
+        mgr.remove("DictA").unwrap();
+        assert_eq!(mgr.list().len(), 1);
     }
 }

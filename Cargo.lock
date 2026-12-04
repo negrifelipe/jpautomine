@@ -936,7 +936,6 @@ dependencies = [
  "comfy-table",
  "indicatif",
  "jpautomine-core",
- "regex",
  "tempfile",
  "tokio",
  "tracing",

@@ -18,6 +18,9 @@ pub struct Config {
     pub tokenizer: TokenizerConfig,
     pub media: MediaConfig,
     pub glossary: GlossaryConfig,
+    /// Whether the first-run GUI onboarding wizard has been completed.
+    #[serde(default)]
+    pub onboarding_completed: bool,
     /// Maps **Anki Note Type field name -> `CardData` key or Yomitan `{marker}` template**.
     pub field_mapping: BTreeMap<String, String>,
 }
@@ -30,6 +33,7 @@ impl Default for Config {
             tokenizer: TokenizerConfig::default(),
             media: MediaConfig::default(),
             glossary: GlossaryConfig::default(),
+            onboarding_completed: false,
             field_mapping: default_field_mapping(),
         }
     }
@@ -60,6 +64,9 @@ pub struct AnkiConfig {
     pub note_type: String,
     pub tags: Vec<String>,
     pub allow_duplicate: bool,
+    /// When `true`, excludes Anki `New` cards (`-is:new`) from known vocabulary.
+    #[serde(default)]
+    pub ignore_new_cards: bool,
 }
 
 impl Default for AnkiConfig {
@@ -77,6 +84,7 @@ impl Default for AnkiConfig {
             note_type: "Lapis".into(),
             tags: vec!["jpautomine".into()],
             allow_duplicate: false,
+            ignore_new_cards: false,
         }
     }
 }

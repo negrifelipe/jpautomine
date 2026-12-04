@@ -148,10 +148,24 @@ impl AnkiClient {
         decks: &[String],
         candidate_fields: &[String],
     ) -> Result<HashSet<String>> {
+        self.collect_known_words_with_options(decks, candidate_fields, false)
+            .await
+    }
+
+    pub async fn collect_known_words_with_options(
+        &self,
+        decks: &[String],
+        candidate_fields: &[String],
+        ignore_new_cards: bool,
+    ) -> Result<HashSet<String>> {
         let mut known = HashSet::new();
         for deck in decks {
             let escaped = deck.replace('"', "\\\"");
-            let query = format!("deck:\"{escaped}\"");
+            let query = if ignore_new_cards {
+                format!("deck:\"{escaped}\" -is:new")
+            } else {
+                format!("deck:\"{escaped}\"")
+            };
             let ids = self.find_notes(&query).await?;
             let notes = self.notes_info(&ids).await?;
             for note in notes {
@@ -346,5 +360,24 @@ mod tests {
         let client = AnkiClient::new(url);
         let err = client.model_field_names("Missing").await.unwrap_err();
         assert!(err.to_string().contains("model was not found"));
+    }
+
+    #[tokio::test]
+    async fn ignore_new_cards_appends_is_new_filter() {
+        let url = spawn_mock_anki(|action, params| match action {
+            "findNotes" => {
+                let q = params["query"].as_str().unwrap_or("");
+                assert!(q.contains("-is:new"), "expected -is:new in query `{q}`");
+                json!({"result": [], "error": null})
+            }
+            _ => json!({"result": [], "error": null}),
+        })
+        .await;
+        let client = AnkiClient::new(url);
+        let known = client
+            .collect_known_words_with_options(&["日本語".into()], &["Word".into()], true)
+            .await
+            .unwrap();
+        assert!(known.is_empty());
     }
 }

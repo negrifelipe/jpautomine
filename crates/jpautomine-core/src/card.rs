@@ -7,7 +7,9 @@ use crate::config::GlossaryConfig;
 use crate::dictionary::structured_content::{
     glossary_json_to_html, glossary_json_to_html_with_compact, glossary_json_to_plain_items,
 };
-use crate::dictionary::{DictionaryEntry, FrequencyInfo, GlossaryItem, PitchInfo};
+use crate::dictionary::{
+    DictionaryEntry, FrequencyInfo, GlossaryItem, InstalledDictionary, PitchInfo,
+};
 use crate::filter::MiningCandidate;
 use crate::tokenizer::filter::escape_html;
 
@@ -149,6 +151,128 @@ pub fn is_valid_field_mapping_value(template: &str) -> bool {
             && !stripped.contains("__INVALID__");
     }
     true
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MarkerGroup {
+    Standard,
+    Glossary,
+    SingleGlossary,
+    Frequency,
+    PitchAccent,
+    SentenceCloze,
+    MediaSource,
+}
+
+impl MarkerGroup {
+    pub fn label(self) -> &'static str {
+        match self {
+            MarkerGroup::Standard => "Standard",
+            MarkerGroup::Glossary => "Glossary",
+            MarkerGroup::SingleGlossary => "Single-Dictionary Glossary",
+            MarkerGroup::Frequency => "Frequency",
+            MarkerGroup::PitchAccent => "Pitch Accent",
+            MarkerGroup::SentenceCloze => "Sentence & Cloze",
+            MarkerGroup::MediaSource => "Media & Source",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MarkerOption {
+    pub token: String,
+    pub group: MarkerGroup,
+    pub description: String,
+}
+
+/// Returns all standard Yomitan markers plus dynamic per-dictionary markers
+/// for the user's installed dictionaries.
+pub fn available_field_markers(dicts: &[InstalledDictionary]) -> Vec<MarkerOption> {
+    let mut out = vec![
+        MarkerOption { token: "expression".into(), group: MarkerGroup::Standard, description: "Dictionary headword".into() },
+        MarkerOption { token: "reading".into(), group: MarkerGroup::Standard, description: "Kana reading".into() },
+        MarkerOption { token: "furigana".into(), group: MarkerGroup::Standard, description: "HTML <ruby> furigana".into() },
+        MarkerOption { token: "furigana-plain".into(), group: MarkerGroup::Standard, description: "Bracketed furigana: 食べる[たべる]".into() },
+        MarkerOption { token: "part-of-speech".into(), group: MarkerGroup::Standard, description: "Part of speech".into() },
+        MarkerOption { token: "tags".into(), group: MarkerGroup::Standard, description: "Definition & term tags".into() },
+        MarkerOption { token: "dictionary".into(), group: MarkerGroup::Standard, description: "Primary dictionary name".into() },
+        MarkerOption { token: "search-query".into(), group: MarkerGroup::Standard, description: "Matched lemma".into() },
+
+        MarkerOption { token: "glossary".into(), group: MarkerGroup::Glossary, description: "All glossaries (Yomitan HTML)".into() },
+        MarkerOption { token: "glossary-brief".into(), group: MarkerGroup::Glossary, description: "All glossaries without tags/dict name".into() },
+        MarkerOption { token: "glossary-no-dictionary".into(), group: MarkerGroup::Glossary, description: "All glossaries without dict name".into() },
+        MarkerOption { token: "glossary-plain".into(), group: MarkerGroup::Glossary, description: "All glossaries as plain text".into() },
+        MarkerOption { token: "glossary-first".into(), group: MarkerGroup::Glossary, description: "First dictionary glossary".into() },
+        MarkerOption { token: "glossary-first-brief".into(), group: MarkerGroup::Glossary, description: "First glossary without tags/dict name".into() },
+        MarkerOption { token: "glossary-first-no-dictionary".into(), group: MarkerGroup::Glossary, description: "First glossary without dict name".into() },
+        MarkerOption { token: "glossary_all".into(), group: MarkerGroup::Glossary, description: "Legacy: all glossaries wrapped in .dict-entry".into() },
+        MarkerOption { token: "glossary_first".into(), group: MarkerGroup::Glossary, description: "Legacy: first glossary HTML".into() },
+
+        MarkerOption { token: "frequencies".into(), group: MarkerGroup::Frequency, description: "HTML list of all frequencies".into() },
+        MarkerOption { token: "frequency_rank".into(), group: MarkerGroup::Frequency, description: "Best numeric frequency rank".into() },
+        MarkerOption { token: "frequency-harmonic-rank".into(), group: MarkerGroup::Frequency, description: "Harmonic mean frequency rank".into() },
+        MarkerOption { token: "frequency-average-rank".into(), group: MarkerGroup::Frequency, description: "Average frequency rank".into() },
+
+        MarkerOption { token: "pitch-accents".into(), group: MarkerGroup::PitchAccent, description: "Formatted pitch accent(s)".into() },
+        MarkerOption { token: "pitch-accent-positions".into(), group: MarkerGroup::PitchAccent, description: "Pitch accent downstep number [N]".into() },
+        MarkerOption { token: "pitch-accent-categories".into(), group: MarkerGroup::PitchAccent, description: "heiban, atamadaka, nakadaka".into() },
+        MarkerOption { token: "pitch-accent-graphs".into(), group: MarkerGroup::PitchAccent, description: "Inline SVG pitch contour graph".into() },
+        MarkerOption { token: "pitch_accent".into(), group: MarkerGroup::PitchAccent, description: "Legacy: formatted pitch accent".into() },
+
+        MarkerOption { token: "sentence_highlighted".into(), group: MarkerGroup::SentenceCloze, description: "Sentence with <b>target</b>".into() },
+        MarkerOption { token: "sentence".into(), group: MarkerGroup::SentenceCloze, description: "Plain sentence".into() },
+        MarkerOption { token: "cloze-prefix".into(), group: MarkerGroup::SentenceCloze, description: "Text before target word".into() },
+        MarkerOption { token: "cloze-body".into(), group: MarkerGroup::SentenceCloze, description: "Target word surface in sentence".into() },
+        MarkerOption { token: "cloze-body-kana".into(), group: MarkerGroup::SentenceCloze, description: "Target word kana reading".into() },
+        MarkerOption { token: "cloze-suffix".into(), group: MarkerGroup::SentenceCloze, description: "Text after target word".into() },
+
+        MarkerOption { token: "sentence_audio".into(), group: MarkerGroup::MediaSource, description: "Anki [sound:...] audio tag".into() },
+        MarkerOption { token: "picture".into(), group: MarkerGroup::MediaSource, description: "Anki <img> screenshot tag".into() },
+        MarkerOption { token: "source_filename".into(), group: MarkerGroup::MediaSource, description: "Source video/subtitle filename".into() },
+    ];
+
+    for d in dicts.iter().filter(|d| d.enabled) {
+        let slug = dict_kebab_case(&d.title);
+        if slug.is_empty() {
+            continue;
+        }
+        if d.terms > 0 {
+            out.push(MarkerOption {
+                token: format!("single-glossary-{slug}-brief"),
+                group: MarkerGroup::SingleGlossary,
+                description: format!("{} (brief, no tags)", d.title),
+            });
+            out.push(MarkerOption {
+                token: format!("single-glossary-{slug}"),
+                group: MarkerGroup::SingleGlossary,
+                description: format!("{} (full)", d.title),
+            });
+            out.push(MarkerOption {
+                token: format!("single-glossary-{slug}-no-dictionary"),
+                group: MarkerGroup::SingleGlossary,
+                description: format!("{} (no dict tag)", d.title),
+            });
+            out.push(MarkerOption {
+                token: format!("single-glossary-{slug}-plain"),
+                group: MarkerGroup::SingleGlossary,
+                description: format!("{} (plain text)", d.title),
+            });
+        }
+        if d.freq > 0 {
+            out.push(MarkerOption {
+                token: format!("single-frequency-number-{slug}"),
+                group: MarkerGroup::Frequency,
+                description: format!("{} numeric rank", d.title),
+            });
+            out.push(MarkerOption {
+                token: format!("single-frequency-{slug}"),
+                group: MarkerGroup::Frequency,
+                description: format!("{} HTML list", d.title),
+            });
+        }
+    }
+
+    out
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -455,6 +579,76 @@ impl CardData {
         mapping: &BTreeMap<String, String>,
     ) -> BTreeMap<String, String> {
         self.resolve_anki_fields_with_options(mapping, &GlossaryConfig::default())
+    }
+
+    /// Generates a realistic sample `CardData` for live preview in the field mapping editor.
+    pub fn sample_preview(dicts: &[InstalledDictionary]) -> Self {
+        let term_name = dicts
+            .iter()
+            .find(|d| d.enabled && d.terms > 0)
+            .map(|d| d.title.clone())
+            .unwrap_or_else(|| "JMdict".to_string());
+        let freq_name = dicts
+            .iter()
+            .find(|d| d.enabled && d.freq > 0)
+            .map(|d| d.title.clone())
+            .unwrap_or_else(|| "Jiten".to_string());
+        let pitch_name = dicts
+            .iter()
+            .find(|d| d.enabled && d.pitch > 0)
+            .map(|d| d.title.clone())
+            .unwrap_or_else(|| "Kanjium".to_string());
+
+        let cand = MiningCandidate {
+            line: crate::subtitles::SubtitleLine {
+                index: 0,
+                start_ms: 1000,
+                end_ms: 3000,
+                text: "パンを食べる。".into(),
+            },
+            target_token: crate::tokenizer::Token {
+                surface: "食べる".into(),
+                lemma: "食べる".into(),
+                normalized_form: "食べる".into(),
+                reading_katakana: "タベル".into(),
+                reading_hiragana: "たべる".into(),
+                pos: vec!["動詞".into()],
+                char_start: 3,
+                char_end: 6,
+                byte_start: 9,
+                byte_end: 18,
+            },
+            sentence_highlighted: "パンを<b>食べる</b>。".into(),
+        };
+
+        let entry = DictionaryEntry {
+            expression: "食べる".into(),
+            reading: "たべる".into(),
+            score: 100,
+            glossaries: vec![GlossaryItem {
+                dict_name: term_name,
+                raw_glossary: r#"["to eat", "to live on"]"#.into(),
+                definition_tags: "v1".into(),
+                term_tags: String::new(),
+            }],
+            frequencies: vec![FrequencyInfo {
+                dict_name: freq_name,
+                value: 350,
+                display_value: "350".into(),
+            }],
+            pitches: vec![PitchInfo {
+                dict_name: pitch_name,
+                position: 2,
+                pattern: "中高".into(),
+                nasal: vec![],
+                devoice: vec![],
+            }],
+        };
+
+        let mut card = Self::from_lookup(&cand, Some(&entry), Some(350), "episode_01.mkv");
+        card.set_audio_filename("episode_01_0000.opus");
+        card.set_picture_filename("episode_01_0000.webp");
+        card
     }
 }
 
@@ -953,6 +1147,24 @@ mod tests {
         assert_eq!(resolved.len(), 2);
         assert_eq!(resolved["Expression"], "食べる");
         assert_eq!(resolved["Sentence"], "パンを<b>食べる</b>。");
+    }
+
+    #[test]
+    fn available_field_markers_includes_dynamic_dict_tokens() {
+        let dicts = vec![InstalledDictionary {
+            title: "JMdict".into(),
+            dir_name: "JMdict".into(),
+            terms: 100,
+            meta: 10,
+            freq: 10,
+            pitch: 0,
+            kanji: 0,
+            media: 0,
+            enabled: true,
+        }];
+        let markers = available_field_markers(&dicts);
+        assert!(markers.iter().any(|m| m.token == "single-glossary-jmdict-brief"));
+        assert!(markers.iter().any(|m| m.token == "single-frequency-number-jmdict"));
     }
 
     #[test]

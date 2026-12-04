@@ -1,4 +1,5 @@
 pub mod anki;
+pub mod batch;
 pub mod card;
 pub mod config;
 pub mod dictionary;
