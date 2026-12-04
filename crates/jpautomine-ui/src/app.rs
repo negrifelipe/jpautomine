@@ -2,12 +2,14 @@ use eframe::egui;
 
 use crate::state::{AppState, AppTab, ThemePreference, UiMessage};
 use crate::views::dictionaries::DictionariesView;
+use crate::views::mine::MineView;
 use crate::views::onboarding::OnboardingView;
 
 pub struct JpAutoMineApp {
     pub state: AppState,
     pub onboarding: OnboardingView,
     pub dictionaries: DictionariesView,
+    pub mine: MineView,
     initial_refresh_sent: bool,
 }
 
@@ -19,11 +21,12 @@ impl JpAutoMineApp {
             state,
             onboarding,
             dictionaries: DictionariesView::default(),
+            mine: MineView::default(),
             initial_refresh_sent: false,
         }
     }
 
-    fn process_messages(&mut self) {
+    fn process_messages(&mut self, ctx: &egui::Context) {
         while let Ok(msg) = self.state.rx.try_recv() {
             match msg {
                 UiMessage::AnkiRefreshed {
@@ -108,11 +111,25 @@ impl JpAutoMineApp {
                         ));
                     }
                 }
+                UiMessage::MiningEvent(ev) => {
+                    self.mine.handle_mining_event(ev, &mut self.state);
+                }
+                UiMessage::PreviewFinished { job_index, result } => {
+                    self.mine.handle_preview_finished(job_index, result, &mut self.state);
+                }
+                UiMessage::BatchPreviewDone => {
+                    self.mine.handle_batch_preview_done(ctx, &mut self.state);
+                }
+                UiMessage::ExportFinished { job_index, result } => {
+                    self.mine.handle_export_finished(job_index, result, &mut self.state);
+                }
+                UiMessage::BatchExportDone => {
+                    self.mine.handle_batch_export_done(&mut self.state);
+                }
                 UiMessage::StatusError(err) => {
                     self.state.busy_label = None;
                     self.state.status_banner = Some((true, err));
                 }
-                _ => {}
             }
         }
     }
@@ -124,7 +141,7 @@ impl eframe::App for JpAutoMineApp {
             self.initial_refresh_sent = true;
             self.state.spawn_anki_refresh(ui.ctx());
         }
-        self.process_messages();
+        self.process_messages(ui.ctx());
 
         match self.state.theme {
             ThemePreference::Dark => ui.ctx().set_visuals(egui::Visuals::dark()),
@@ -203,9 +220,7 @@ impl eframe::App for JpAutoMineApp {
                 ui.separator();
             }
             match self.state.active_tab {
-                AppTab::Mine => {
-                    ui.heading("Mine");
-                }
+                AppTab::Mine => self.mine.show(ui, &mut self.state),
                 AppTab::Dictionaries => self.dictionaries.show(ui, &mut self.state),
                 AppTab::Config => {
                     ui.heading("Settings");
