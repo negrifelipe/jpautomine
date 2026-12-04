@@ -2,11 +2,13 @@
 
 Automated Japanese sentence mining from video & subtitle files into **Anki** via **AnkiConnect**.
 
-## Architecture
+## Features
 
-* `crates/jpautomine-core`: Pure Rust mining engine (config, `.srt`/`.vtt`/`.ass` parsing, embedded subtitle extraction via `ffprobe`/`ffmpeg`, Sudachi morphological analysis, `i+1` & frequency filtering, `hoshidicts` Yomitan dictionary lookup & structured-content HTML rendering, concurrent FFmpeg media extraction, and AnkiConnect batch upload).
-* `crates/jpautomine-cli`: Ergonomic CLI (`jpautomine`) with `indicatif` progress bars, `--dry-run` preview table, and automatic batch directory pairing.
-* `crates/jpautomine-ui`: Lightweight native desktop GUI (`jpautomine-ui`) built with `egui`/`eframe`, featuring a guided 5-step first-run setup wizard, categorized dictionary manager, drag-and-drop mining with interactive candidate preview, and full settings editor.
+* **Automated `i+1` Sentence Mining**: Parses `.srt`, `.vtt`, and `.ass` subtitles (or extracts embedded tracks via `ffprobe`/`ffmpeg`), tokenizes with Sudachi morphological analysis, and filters candidates by `i+1` and frequency rank.
+* **AnkiConnect Vocabulary Sync**: Reads your known vocabulary directly from selected Anki decks, with optional `-is:new` exclusion for unstudied cards and a custom `ignored.txt` word list.
+* **Full Yomitan Dictionary Support**: Powered by `hoshidicts` for term, frequency, and pitch accent dictionaries, supporting structured-content HTML, compact glossaries, categorized priority ordering, and all standard Yomitan `{marker}` field-mapping tokens.
+* **Concurrent Media Extraction & Batch Pairing**: Extracts sentence audio (`.opus`/`.mp3`) and screenshots (`.webp`) concurrently with FFmpeg, and auto-pairs full season directories of videos and subtitles.
+* **Native Desktop GUI & CLI**: Includes both a lightweight native `egui` desktop app (`jpautomine-ui`, with a 5-step first-run setup wizard, drag-and-drop mining, and interactive dry-run preview) and an ergonomic CLI (`jpautomine`).
 
 ## Prerequisites
 
@@ -19,6 +21,16 @@ Automated Japanese sentence mining from video & subtitle files into **Anki** via
 4. **Yomitan dictionaries** (`.zip` files for terms, frequencies, and pitch accent):
    * On first interactive run, `jpautomine` will prompt to download and import the recommended dictionaries (**JMdict**, **JMnedict**, **Jiten**, **BCCWJ**, **アクセント辞典**), or you can run:
      `jpautomine dict download-recommended` (optionally `--only jmdict --only bccwj`).
+
+## Download
+
+Pre-built binaries for **Windows (`x86_64`)**, **Linux (`x86_64`)**, and **macOS (Apple Silicon `arm64` & Intel `x86_64`)** are available on the [GitHub Releases](../../releases) page. Each archive bundles both `jpautomine-ui` (GUI) and `jpautomine` (CLI) along with `SHA256SUMS.txt`.
+
+Or build from source:
+
+```bash
+cargo build --release -p jpautomine-ui -p jpautomine-cli
+```
 
 ## Desktop GUI (`jpautomine-ui`)
 
@@ -94,6 +106,11 @@ compact_glossaries = true
 compact_tags = false
 ```
 
+## Architecture
+
+* `crates/jpautomine-core`: Pure Rust mining engine (config, `.srt`/`.vtt`/`.ass` parsing, embedded subtitle extraction via `ffprobe`/`ffmpeg`, Sudachi morphological analysis, `i+1` & frequency filtering, `hoshidicts` Yomitan dictionary lookup & structured-content HTML rendering, concurrent FFmpeg media extraction, and AnkiConnect batch upload).
+* `crates/jpautomine-cli`: Ergonomic CLI (`jpautomine`) with `indicatif` progress bars, `--dry-run` preview table, and automatic batch directory pairing.
+* `crates/jpautomine-ui`: Lightweight native desktop GUI (`jpautomine-ui`) built with `egui`/`eframe`, featuring a guided 5-step first-run setup wizard, categorized dictionary manager, drag-and-drop mining with interactive candidate preview, and full settings editor.
 
 ## Libraries
 
