@@ -34,3 +34,4 @@ alass-core = "2.0"
 eframe = "0.38"
 egui_extras = "0.38"
 rfd = "0.18"
+image = { version = "0.25", default-features = false, features = ["png"] }

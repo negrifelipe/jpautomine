@@ -13,6 +13,7 @@ jpautomine-core = { path = "../jpautomine-core" }
 eframe.workspace = true
 egui_extras.workspace = true
 rfd.workspace = true
+image.workspace = true
 tokio.workspace = true
 anyhow.workspace = true
 tracing.workspace = true

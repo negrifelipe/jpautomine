@@ -216,9 +216,23 @@ pub async fn extract_media_batch(
     Ok(outputs)
 }
 
+fn apply_no_window(cmd: &mut Command) {
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = cmd;
+    }
+}
+
 async fn run_ffmpeg(args: &[String]) -> Result<()> {
-    let output = Command::new("ffmpeg")
-        .args(args)
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args(args);
+    apply_no_window(&mut cmd);
+    let output = cmd
         .output()
         .await
         .context("failed to execute ffmpeg")?;
@@ -227,6 +241,61 @@ async fn run_ffmpeg(args: &[String]) -> Result<()> {
         anyhow::bail!("ffmpeg failed: {stderr}");
     }
     Ok(())
+}
+
+/// Extracts a single-sentence WAV clip for interactive UI preview.
+pub async fn extract_preview_audio_wav(
+    video_path: &Path,
+    start_ms: u64,
+    end_ms: u64,
+    padding_ms: u64,
+    out_path: &Path,
+) -> Result<()> {
+    let (start_secs, dur_secs) = compute_audio_window(start_ms, end_ms, padding_ms);
+    let args = vec![
+        "-y".into(),
+        "-v".into(),
+        "error".into(),
+        "-ss".into(),
+        format!("{start_secs:.3}"),
+        "-t".into(),
+        format!("{dur_secs:.3}"),
+        "-i".into(),
+        video_path.to_string_lossy().into_owned(),
+        "-vn".into(),
+        "-ac".into(),
+        "1".into(),
+        "-f".into(),
+        "wav".into(),
+        out_path.to_string_lossy().into_owned(),
+    ];
+    run_ffmpeg(&args).await
+}
+
+/// Extracts a single midpoint screenshot frame (`.png` or `.webp`) for interactive UI preview.
+pub async fn extract_preview_screenshot(
+    video_path: &Path,
+    start_ms: u64,
+    end_ms: u64,
+    height: u32,
+    out_path: &Path,
+) -> Result<()> {
+    let ts = compute_screenshot_timestamp(start_ms, end_ms);
+    let args = vec![
+        "-y".into(),
+        "-v".into(),
+        "error".into(),
+        "-ss".into(),
+        format!("{ts:.3}"),
+        "-i".into(),
+        video_path.to_string_lossy().into_owned(),
+        "-frames:v".into(),
+        "1".into(),
+        "-vf".into(),
+        format!("scale=-2:{}", height.max(120)),
+        out_path.to_string_lossy().into_owned(),
+    ];
+    run_ffmpeg(&args).await
 }
 
 #[cfg(test)]
@@ -304,5 +373,43 @@ mod tests {
             assert!(out.audio_path.as_ref().unwrap().is_file());
             assert!(out.picture_path.as_ref().unwrap().is_file());
         }
+    }
+
+    #[tokio::test]
+    async fn extracts_preview_wav_and_png_from_synthetic_video() {
+        let ffmpeg_ok = std::process::Command::new("ffmpeg")
+            .arg("-version")
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        if !ffmpeg_ok {
+            return;
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let video_path = dir.path().join("sample.mkv");
+        let status = std::process::Command::new("ffmpeg")
+            .args([
+                "-y", "-v", "error", "-f", "lavfi", "-i", "color=c=blue:s=320x240:d=2",
+                "-f", "lavfi", "-i", "sine=frequency=440:duration=2", "-shortest",
+            ])
+            .arg(&video_path)
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        let wav_path = dir.path().join("preview.wav");
+        extract_preview_audio_wav(&video_path, 200, 1200, 100, &wav_path)
+            .await
+            .unwrap();
+        let wav_bytes = std::fs::read(&wav_path).unwrap();
+        assert!(wav_bytes.starts_with(b"RIFF"));
+
+        let png_path = dir.path().join("preview.png");
+        extract_preview_screenshot(&video_path, 200, 1200, 240, &png_path)
+            .await
+            .unwrap();
+        let png_bytes = std::fs::read(&png_path).unwrap();
+        assert!(png_bytes.starts_with(b"\x89PNG"));
     }
 }

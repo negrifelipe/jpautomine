@@ -3,6 +3,7 @@
 mod app;
 mod components;
 mod fonts;
+mod preview_media;
 mod state;
 mod views;
 

@@ -143,6 +143,37 @@ impl JpAutoMineApp {
                         Err(err) => (true, err),
                     });
                 }
+                UiMessage::PreviewAudioFinished {
+                    row_index,
+                    play_id,
+                    error,
+                } => {
+                    self.mine.handle_preview_audio_finished(
+                        row_index,
+                        play_id,
+                        error,
+                        &mut self.state,
+                    );
+                }
+                UiMessage::PreviewImageReady {
+                    word,
+                    sentence,
+                    timestamp_label,
+                    path,
+                    rgba,
+                    error,
+                } => {
+                    self.mine.handle_preview_image_ready(
+                        ctx,
+                        word,
+                        sentence,
+                        timestamp_label,
+                        path,
+                        rgba,
+                        error,
+                        &mut self.state,
+                    );
+                }
             }
         }
     }

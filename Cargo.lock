@@ -2351,6 +2351,7 @@ dependencies = [
  "anyhow",
  "eframe",
  "egui_extras",
+ "image",
  "jpautomine-core",
  "rfd",
  "tokio",

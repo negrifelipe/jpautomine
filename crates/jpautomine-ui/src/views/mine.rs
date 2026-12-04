@@ -8,6 +8,7 @@ use jpautomine_core::config::SubtitleSyncMode;
 use jpautomine_core::events::MiningEvent;
 use jpautomine_core::pipeline::{AnalysisResult, ExportResult};
 
+use crate::preview_media::open_file_externally;
 use crate::state::AppState;
 
 #[derive(Debug, Clone)]
@@ -25,6 +26,15 @@ pub struct PreviewCandidateRow {
     pub card: CardData,
 }
 
+pub struct ImagePreviewModal {
+    pub word: String,
+    pub sentence: String,
+    pub timestamp_label: String,
+    pub path: PathBuf,
+    pub texture: egui::TextureHandle,
+    pub size: [f32; 2],
+}
+
 #[derive(Default)]
 pub struct MineView {
     pub jobs: Vec<QueuedJob>,
@@ -38,6 +48,9 @@ pub struct MineView {
     pub warnings: Vec<String>,
     pub export_totals: Option<(usize, usize)>,
     pub pending_export_after_preview: bool,
+    pub playing_preview: Option<(usize, u64)>,
+    pub loading_image_row: Option<usize>,
+    pub image_modal: Option<ImagePreviewModal>,
 }
 
 impl MineView {
@@ -192,6 +205,56 @@ impl MineView {
                 false,
                 format!("Mining complete: {created} note(s) created, {skipped} skipped."),
             ));
+        }
+    }
+
+    pub fn handle_preview_audio_finished(
+        &mut self,
+        row_index: usize,
+        play_id: u64,
+        error: Option<String>,
+        state: &mut AppState,
+    ) {
+        if self.playing_preview == Some((row_index, play_id)) {
+            self.playing_preview = None;
+        }
+        if let Some(err) = error {
+            state.status_banner = Some((true, format!("Audio preview failed: {err}")));
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn handle_preview_image_ready(
+        &mut self,
+        ctx: &egui::Context,
+        word: String,
+        sentence: String,
+        timestamp_label: String,
+        path: PathBuf,
+        rgba: Option<(usize, usize, Vec<u8>)>,
+        error: Option<String>,
+        state: &mut AppState,
+    ) {
+        self.loading_image_row = None;
+        if let Some(err) = error {
+            state.status_banner = Some((true, format!("Screenshot preview failed: {err}")));
+            return;
+        }
+        if let Some((w, h, pixels)) = rgba {
+            let color_image = egui::ColorImage::from_rgba_unmultiplied([w, h], &pixels);
+            let texture = ctx.load_texture(
+                format!("preview_img_{timestamp_label}"),
+                color_image,
+                egui::TextureOptions::LINEAR,
+            );
+            self.image_modal = Some(ImagePreviewModal {
+                word,
+                sentence,
+                timestamp_label,
+                path,
+                texture,
+                size: [w as f32, h as f32],
+            });
         }
     }
 
@@ -529,10 +592,12 @@ impl MineView {
                 }
             });
 
+            let ctx = ui.ctx().clone();
             TableBuilder::new(ui)
                 .striped(true)
                 .resizable(true)
                 .column(Column::exact(28.0))
+                .column(Column::exact(84.0))
                 .column(Column::initial(120.0).at_least(70.0))
                 .column(Column::initial(110.0).at_least(60.0))
                 .column(Column::initial(90.0).at_least(60.0))
@@ -541,6 +606,9 @@ impl MineView {
                 .header(22.0, |mut header| {
                     header.col(|ui| {
                         ui.strong("");
+                    });
+                    header.col(|ui| {
+                        ui.strong("Media");
                     });
                     header.col(|ui| {
                         ui.strong("Episode");
@@ -559,10 +627,85 @@ impl MineView {
                     });
                 })
                 .body(|body| {
+                    let jobs = &self.jobs;
+                    let playing_preview = &mut self.playing_preview;
+                    let loading_image_row = &mut self.loading_image_row;
+                    let mut audio_action: Option<(usize, Option<(PathBuf, u64, u64)>)> = None;
+                    let mut image_action: Option<(usize, String, String, PathBuf, u64, u64)> = None;
+
                     body.rows(22.0, self.preview_rows.len(), |mut row| {
-                        let r = &mut self.preview_rows[row.index()];
+                        let row_idx = row.index();
+                        let r = &mut self.preview_rows[row_idx];
+                        let video_path = jobs.get(r.job_index).and_then(|j| j.video_path.clone());
+                        let has_video = video_path.is_some();
+
                         row.col(|ui| {
                             ui.checkbox(&mut r.selected, "");
+                        });
+                        row.col(|ui| {
+                            let is_playing =
+                                playing_preview.is_some_and(|(idx, _)| idx == row_idx);
+                            let is_loading_img = *loading_image_row == Some(row_idx);
+                            ui.horizontal(|ui| {
+                                let play_label = if is_playing { "■" } else { "▶" };
+                                let play_tip = if !has_video {
+                                    "No video file paired with this episode.".to_string()
+                                } else if is_playing {
+                                    "Stop sentence audio".to_string()
+                                } else {
+                                    format!(
+                                        "Play sentence audio ({} - {})",
+                                        format_ms_short(r.card.start_ms),
+                                        format_ms_short(r.card.end_ms)
+                                    )
+                                };
+                                if ui
+                                    .add_enabled(!busy && has_video, egui::Button::new(play_label).small())
+                                    .on_hover_text(&play_tip)
+                                    .on_disabled_hover_text(&play_tip)
+                                    .clicked()
+                                {
+                                    if is_playing {
+                                        audio_action = Some((row_idx, None));
+                                    } else if let Some(vp) = video_path.clone() {
+                                        audio_action = Some((
+                                            row_idx,
+                                            Some((vp, r.card.start_ms, r.card.end_ms)),
+                                        ));
+                                    }
+                                }
+
+                                let img_label = if is_loading_img { "..." } else { "Img" };
+                                let img_tip = if !has_video {
+                                    "No video file paired with this episode.".to_string()
+                                } else {
+                                    format!(
+                                        "View screenshot at {}",
+                                        format_ms_short(
+                                            r.card.start_ms.saturating_add(r.card.end_ms) / 2
+                                        )
+                                    )
+                                };
+                                if ui
+                                    .add_enabled(
+                                        !busy && has_video && loading_image_row.is_none(),
+                                        egui::Button::new(img_label).small(),
+                                    )
+                                    .on_hover_text(&img_tip)
+                                    .on_disabled_hover_text(&img_tip)
+                                    .clicked()
+                                    && let Some(vp) = video_path
+                                {
+                                    image_action = Some((
+                                        row_idx,
+                                        r.card.expression.clone(),
+                                        r.card.sentence.clone(),
+                                        vp,
+                                        r.card.start_ms,
+                                        r.card.end_ms,
+                                    ));
+                                }
+                            });
                         });
                         row.col(|ui| {
                             ui.add(egui::Label::new(&r.episode_name).truncate())
@@ -589,7 +732,70 @@ impl MineView {
                                 .on_hover_text(&r.card.sentence);
                         });
                     });
+
+                    if let Some((row_idx, maybe_play)) = audio_action {
+                        if let Some((vp, start_ms, end_ms)) = maybe_play {
+                            let play_id =
+                                state.spawn_preview_audio(&ctx, row_idx, vp, start_ms, end_ms);
+                            *playing_preview = Some((row_idx, play_id));
+                        } else {
+                            state.stop_preview_audio();
+                            *playing_preview = None;
+                        }
+                    }
+                    if let Some((row_idx, word, sentence, vp, start_ms, end_ms)) = image_action {
+                        *loading_image_row = Some(row_idx);
+                        state.spawn_preview_image(&ctx, word, sentence, vp, start_ms, end_ms);
+                    }
                 });
         }
+
+        let mut close_modal = false;
+        if let Some(modal) = &self.image_modal {
+            egui::Window::new(format!("Screenshot Preview — {}", modal.word))
+                .collapsible(false)
+                .resizable(true)
+                .show(ui.ctx(), |ui| {
+                    ui.label(format!("Timestamp: {}", modal.timestamp_label));
+                    ui.label(&modal.sentence);
+                    ui.add_space(6.0);
+                    let max_w = 640.0f32;
+                    let scale = if modal.size[0] > max_w {
+                        max_w / modal.size[0]
+                    } else {
+                        1.0
+                    };
+                    let display_size =
+                        egui::vec2(modal.size[0] * scale, modal.size[1] * scale);
+                    ui.image((modal.texture.id(), display_size));
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Open in System Viewer").clicked()
+                            && let Err(e) = open_file_externally(&modal.path)
+                        {
+                            state.status_banner =
+                                Some((true, format!("Failed to open image: {e:#}")));
+                        }
+                        if ui.button("Close").clicked() {
+                            close_modal = true;
+                        }
+                    });
+                });
+        }
+        if close_modal {
+            self.image_modal = None;
+        }
+    }
+}
+
+fn format_ms_short(ms: u64) -> String {
+    let total_secs = ms / 1000;
+    let m = (total_secs % 3600) / 60;
+    let s = total_secs % 60;
+    let h = total_secs / 3600;
+    if h > 0 {
+        format!("{h:02}:{m:02}:{s:02}.{:03}", ms % 1000)
+    } else {
+        format!("{m:02}:{s:02}.{:03}", ms % 1000)
     }
 }

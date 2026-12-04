@@ -9,9 +9,16 @@ use jpautomine_core::config::{Config, SubtitleSyncMode};
 use jpautomine_core::dictionary::download::{RecommendedDict, download_and_import_recommended};
 use jpautomine_core::dictionary::{DictionaryCategory, DictionaryManager, InstalledDictionary};
 use jpautomine_core::events::MiningEvent;
-use jpautomine_core::pipeline::{AnalysisResult, ExportResult, MineRequest, analyze_mining_candidates, export_cards_to_anki};
+use jpautomine_core::media::{
+    compute_audio_window, extract_preview_audio_wav, extract_preview_screenshot,
+};
+use jpautomine_core::pipeline::{
+    AnalysisResult, ExportResult, MineRequest, analyze_mining_candidates, export_cards_to_anki,
+};
 use jpautomine_core::tokenizer::download::{DownloadProgress, SudachiDictVariant, download_sudachi_dict};
 use jpautomine_core::tokenizer::resolve_sudachi_dict_path;
+
+use crate::preview_media::{AudioPreviewHandle, spawn_ffplay, spawn_os_wav_player};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppTab {
@@ -68,6 +75,19 @@ pub enum UiMessage {
     BatchExportDone,
     BusyLabelUpdate(String),
     AudioTestFinished(Result<String, String>),
+    PreviewAudioFinished {
+        row_index: usize,
+        play_id: u64,
+        error: Option<String>,
+    },
+    PreviewImageReady {
+        word: String,
+        sentence: String,
+        timestamp_label: String,
+        path: PathBuf,
+        rgba: Option<(usize, usize, Vec<u8>)>,
+        error: Option<String>,
+    },
 }
 
 pub struct AppState {
@@ -102,7 +122,8 @@ pub struct AppState {
     pub busy_label: Option<String>,
     pub download_progress: Option<(u64, Option<u64>)>,
     pub status_banner: Option<(bool, String)>,
-    pub audio_test_result: Option<(bool, String)>, // (is_error, message)
+    pub audio_test_result: Option<(bool, String)>,
+    pub audio_preview: AudioPreviewHandle, // (is_error, message)
 }
 
 impl AppState {
@@ -142,6 +163,7 @@ impl AppState {
             download_progress: None,
             status_banner: None,
             audio_test_result: None,
+            audio_preview: AudioPreviewHandle::default(),
         };
         state.refresh_local_status();
         state
@@ -480,6 +502,140 @@ impl AppState {
                 Err(e) => UiMessage::AudioTestFinished(Err(format!("{e:#}"))),
             };
             let _ = tx.send(msg);
+            ctx.request_repaint();
+        });
+    }
+
+    pub fn stop_preview_audio(&self) {
+        self.audio_preview.stop();
+    }
+
+    pub fn spawn_preview_audio(
+        &self,
+        ctx: &egui::Context,
+        row_index: usize,
+        video_path: PathBuf,
+        start_ms: u64,
+        end_ms: u64,
+    ) -> u64 {
+        self.audio_preview.stop();
+        let play_id = self.audio_preview.allocate_id();
+        let (start_secs, dur_secs) =
+            compute_audio_window(start_ms, end_ms, self.config.media.audio_padding_ms);
+        let padding_ms = self.config.media.audio_padding_ms;
+        let handle = self.audio_preview.clone();
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+
+        self.runtime.spawn(async move {
+            let mut temp_wav: Option<PathBuf> = None;
+            let child_res = match spawn_ffplay(&video_path, start_secs, dur_secs) {
+                Ok(child) => Ok(child),
+                Err(_) => {
+                    let wav_path = std::env::temp_dir()
+                        .join(format!("jpautomine_preview_audio_{play_id}.wav"));
+                    match extract_preview_audio_wav(
+                        &video_path,
+                        start_ms,
+                        end_ms,
+                        padding_ms,
+                        &wav_path,
+                    )
+                    .await
+                    {
+                        Ok(()) => {
+                            temp_wav = Some(wav_path.clone());
+                            spawn_os_wav_player(&wav_path)
+                                .map_err(|e| format!("Failed to play preview audio: {e}"))
+                        }
+                        Err(e) => Err(format!("{e:#}")),
+                    }
+                }
+            };
+
+            let error = match child_res {
+                Ok(child) => {
+                    handle.register(play_id, child);
+                    let h = handle.clone();
+                    let _ = tokio::task::spawn_blocking(move || h.poll_until_done(play_id)).await;
+                    None
+                }
+                Err(e) => Some(e),
+            };
+
+            if let Some(p) = temp_wav {
+                let _ = std::fs::remove_file(p);
+            }
+
+            let _ = tx.send(UiMessage::PreviewAudioFinished {
+                row_index,
+                play_id,
+                error,
+            });
+            ctx.request_repaint();
+        });
+
+        play_id
+    }
+
+    pub fn spawn_preview_image(
+        &self,
+        ctx: &egui::Context,
+        word: String,
+        sentence: String,
+        video_path: PathBuf,
+        start_ms: u64,
+        end_ms: u64,
+    ) {
+        let mid_ms = start_ms.saturating_add(end_ms) / 2;
+        let total_secs = mid_ms / 1000;
+        let timestamp_label = format!(
+            "{:02}:{:02}:{:02}.{:03}",
+            total_secs / 3600,
+            (total_secs % 3600) / 60,
+            total_secs % 60,
+            mid_ms % 1000
+        );
+        let height = self.config.media.screenshot_height;
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+
+        self.runtime.spawn(async move {
+            let out_path =
+                std::env::temp_dir().join(format!("jpautomine_preview_img_{mid_ms}.png"));
+            let res = match extract_preview_screenshot(
+                &video_path,
+                start_ms,
+                end_ms,
+                height,
+                &out_path,
+            )
+            .await
+            {
+                Ok(()) => match std::fs::read(&out_path) {
+                    Ok(bytes) => {
+                        match image::load_from_memory_with_format(&bytes, image::ImageFormat::Png) {
+                            Ok(img) => {
+                                let rgba = img.to_rgba8();
+                                let (w, h) = rgba.dimensions();
+                                (Some((w as usize, h as usize, rgba.into_raw())), None)
+                            }
+                            Err(e) => (None, Some(format!("Failed to decode PNG: {e}"))),
+                        }
+                    }
+                    Err(e) => (None, Some(format!("Failed to read screenshot: {e}"))),
+                },
+                Err(e) => (None, Some(format!("{e:#}"))),
+            };
+
+            let _ = tx.send(UiMessage::PreviewImageReady {
+                word,
+                sentence,
+                timestamp_label,
+                path: out_path,
+                rgba: res.0,
+                error: res.1,
+            });
             ctx.request_repaint();
         });
     }
