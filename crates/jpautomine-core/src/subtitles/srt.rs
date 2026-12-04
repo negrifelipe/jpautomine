@@ -1,6 +1,48 @@
 use anyhow::{Context, Result};
 
-use super::{SubtitleLine, clean_subtitle_text, is_non_spoken_line};
+use super::{SubtitleLine, clean_subtitle_text, clean_subtitle_text_raw, is_non_spoken_line};
+
+/// Parses an `.srt` subtitle string preserving internal newlines and `{...}` for filtering.
+pub fn parse_srt_raw(input: &str) -> Result<Vec<SubtitleLine>> {
+    let stripped = input.strip_prefix('\u{feff}').unwrap_or(input);
+    let normalized = stripped.replace("\r\n", "\n").replace('\r', "\n");
+
+    let mut lines = Vec::new();
+    for block in normalized.split("\n\n") {
+        let block_lines: Vec<&str> = block
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .collect();
+        if block_lines.is_empty() {
+            continue;
+        }
+
+        let (timing_idx, timing_line) = if block_lines[0].contains("-->") {
+            (0, block_lines[0])
+        } else if block_lines.len() >= 2 && block_lines[1].contains("-->") {
+            (1, block_lines[1])
+        } else {
+            continue;
+        };
+
+        let (start_ms, end_ms) = parse_srt_timing_line(timing_line)?;
+        let raw_text = block_lines[timing_idx + 1..].join("\n");
+        let text = clean_subtitle_text_raw(&raw_text);
+        if text.is_empty() {
+            continue;
+        }
+
+        lines.push(SubtitleLine {
+            index: lines.len(),
+            start_ms,
+            end_ms,
+            text,
+        });
+    }
+
+    Ok(lines)
+}
 
 /// Parses an `.srt` subtitle string into normalized `SubtitleLine` entries.
 pub fn parse_srt(input: &str) -> Result<Vec<SubtitleLine>> {

@@ -19,6 +19,7 @@ pub struct Config {
     pub media: MediaConfig,
     pub audio: AudioConfig,
     pub glossary: GlossaryConfig,
+    pub subtitles: SubtitleFilterConfig,
     /// Whether the first-run GUI onboarding wizard has been completed.
     #[serde(default)]
     pub onboarding_completed: bool,
@@ -35,6 +36,7 @@ impl Default for Config {
             media: MediaConfig::default(),
             audio: AudioConfig::default(),
             glossary: GlossaryConfig::default(),
+            subtitles: SubtitleFilterConfig::default(),
             onboarding_completed: false,
             field_mapping: default_field_mapping(),
         }
@@ -277,6 +279,42 @@ impl Default for AudioConfig {
             concurrency: 4,
             timeout_secs: 10,
             sources: AudioSourceConfig::recommended(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct SubtitleFilterConfig {
+    pub remove_parentheses: bool,
+    pub merge_multiline: bool,
+    pub remove_square_brackets: bool,
+    pub remove_dialogue_brackets: bool,
+    pub remove_music_symbols: bool,
+    pub skip_music_lines: bool,
+    pub remove_curly_braces: bool,
+    pub remove_all_uppercase: bool,
+    pub merge_continuation_cues: bool,
+    pub merge_continuation_max_gap_ms: u64,
+    pub remove_continuation_symbols: bool,
+    pub custom_regex: Vec<String>,
+}
+
+impl Default for SubtitleFilterConfig {
+    fn default() -> Self {
+        Self {
+            remove_parentheses: true,
+            merge_multiline: true,
+            remove_square_brackets: true,
+            remove_dialogue_brackets: true,
+            remove_music_symbols: true,
+            skip_music_lines: false,
+            remove_curly_braces: true,
+            remove_all_uppercase: true,
+            merge_continuation_cues: true,
+            merge_continuation_max_gap_ms: 2000,
+            remove_continuation_symbols: true,
+            custom_regex: Vec::new(),
         }
     }
 }

@@ -23,8 +23,17 @@ const NON_DIALOGUE_STYLES: &[&str] = &[
     "eyecatch",
 ];
 
+/// Parses an `.ass` / `.ssa` subtitle string preserving `\n` (from `\N`/`\n`) for filtering.
+pub fn parse_ass_raw(input: &str) -> Result<Vec<SubtitleLine>> {
+    parse_ass_internal(input, true)
+}
+
 /// Parses an `.ass` / `.ssa` subtitle string into cleaned `SubtitleLine` entries.
 pub fn parse_ass(input: &str) -> Result<Vec<SubtitleLine>> {
+    parse_ass_internal(input, false)
+}
+
+fn parse_ass_internal(input: &str, raw_mode: bool) -> Result<Vec<SubtitleLine>> {
     let stripped = input.strip_prefix('\u{feff}').unwrap_or(input);
     let mut in_events = false;
     let mut columns: Vec<String> = Vec::new();
@@ -83,8 +92,16 @@ pub fn parse_ass(input: &str) -> Result<Vec<SubtitleLine>> {
 
         let start_ms = parse_ass_timestamp(start_str)?;
         let end_ms = parse_ass_timestamp(end_str)?;
-        let cleaned = clean_ass_text(raw_text);
-        if is_non_spoken_line(&cleaned) {
+        let cleaned = if raw_mode {
+            clean_ass_text_raw(raw_text)
+        } else {
+            clean_ass_text(raw_text)
+        };
+        if raw_mode {
+            if cleaned.is_empty() {
+                continue;
+            }
+        } else if is_non_spoken_line(&cleaned) {
             continue;
         }
 
@@ -116,6 +133,16 @@ pub fn parse_ass(input: &str) -> Result<Vec<SubtitleLine>> {
 fn is_non_dialogue_style(style: &str) -> bool {
     let lower = style.to_ascii_lowercase();
     NON_DIALOGUE_STYLES.iter().any(|kw| lower.contains(kw))
+}
+
+fn clean_ass_text_raw(raw: &str) -> String {
+    let no_tags = ASS_OVERRIDE_RE.replace_all(raw, "");
+    no_tags
+        .replace("\\N", "\n")
+        .replace("\\n", "\n")
+        .replace("\\h", " ")
+        .trim()
+        .to_owned()
 }
 
 fn clean_ass_text(raw: &str) -> String {

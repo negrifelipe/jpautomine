@@ -1,5 +1,6 @@
 pub mod ass;
 pub mod extract;
+pub mod filter;
 pub mod srt;
 pub mod vtt;
 
@@ -37,6 +38,14 @@ pub(crate) fn clean_subtitle_text(raw: &str) -> String {
     let no_ass = ASS_TAG_RE.replace_all(&no_html, "");
     let replaced = no_ass.replace(['\r', '\n'], " ");
     WS_RE.replace_all(replaced.trim(), " ").into_owned()
+}
+
+/// Strips `<rt>` furigana and HTML tags while preserving internal `\n` and `{...}`
+/// so `SubtitleFilterConfig` can apply user-configured rules.
+pub(crate) fn clean_subtitle_text_raw(raw: &str) -> String {
+    let no_rt = RT_RE.replace_all(raw, "");
+    let no_html = HTML_TAG_RE.replace_all(&no_rt, "");
+    no_html.replace("\r\n", "\n").replace('\r', "\n").trim().to_owned()
 }
 
 /// Returns `true` if a cleaned subtitle line is empty or consists solely of
@@ -81,4 +90,39 @@ pub fn parse_subtitle_file(path: &Path) -> Result<Vec<SubtitleLine>> {
     let content = std::fs::read_to_string(path)
         .with_context(|| format!("failed to read subtitle file {}", path.display()))?;
     parse_subtitle_str(&content, format)
+}
+
+/// Parses subtitle content and applies `SubtitleFilterConfig` cleaning & cue merging.
+pub fn parse_subtitle_str_with_config(
+    content: &str,
+    format: SubtitleFormat,
+    cfg: &crate::config::SubtitleFilterConfig,
+) -> Result<Vec<SubtitleLine>> {
+    let raw_lines = match format {
+        SubtitleFormat::Srt => srt::parse_srt_raw(content)?,
+        SubtitleFormat::Vtt => vtt::parse_vtt_raw(content)?,
+        SubtitleFormat::Ass => ass::parse_ass_raw(content)?,
+    };
+    filter::apply_subtitle_filters(raw_lines, cfg)
+}
+
+/// Detects subtitle format from file extension, parses it, and applies `SubtitleFilterConfig`.
+pub fn parse_subtitle_file_with_config(
+    path: &Path,
+    cfg: &crate::config::SubtitleFilterConfig,
+) -> Result<Vec<SubtitleLine>> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    let format = match ext.as_str() {
+        "srt" => SubtitleFormat::Srt,
+        "vtt" => SubtitleFormat::Vtt,
+        "ass" | "ssa" => SubtitleFormat::Ass,
+        other => anyhow::bail!("unsupported subtitle extension: .{other}"),
+    };
+    let content = std::fs::read_to_string(path)
+        .with_context(|| format!("failed to read subtitle file {}", path.display()))?;
+    parse_subtitle_str_with_config(&content, format, cfg)
 }

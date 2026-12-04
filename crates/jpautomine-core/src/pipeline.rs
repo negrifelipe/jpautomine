@@ -13,8 +13,8 @@ use crate::dictionary::{DictionaryLookup, DictionaryManager};
 use crate::events::{EventEmitter, MiningEvent};
 use crate::filter::{load_ignored_words, select_candidates};
 use crate::media::{MediaJob, extract_media_batch, sanitize_filename_stem};
-use crate::subtitles::extract::extract_embedded_subtitles;
-use crate::subtitles::parse_subtitle_file;
+use crate::subtitles::extract::extract_embedded_subtitles_with_config;
+use crate::subtitles::parse_subtitle_file_with_config;
 use crate::tokenizer::{SudachiTokenizer, Tokenizer};
 
 #[derive(Debug, Clone)]
@@ -165,13 +165,13 @@ pub async fn analyze_mining_candidates_with_deps(
         .to_string();
 
     let lines = match &req.subtitle_path {
-        Some(sub_path) => parse_subtitle_file(sub_path)?,
+        Some(sub_path) => parse_subtitle_file_with_config(sub_path, &config.subtitles)?,
         None => {
             let video_path = req
                 .video_path
                 .as_ref()
                 .context("video_path required when subtitle_path is omitted")?;
-            extract_embedded_subtitles(video_path).await?
+            extract_embedded_subtitles_with_config(video_path, &config.subtitles).await?
         }
     };
     let subtitle_lines = lines.len();

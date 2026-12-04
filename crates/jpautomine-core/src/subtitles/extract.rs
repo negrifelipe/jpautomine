@@ -4,7 +4,7 @@ use anyhow::{Context, Result};
 use serde::Deserialize;
 use tokio::process::Command;
 
-use super::{SubtitleFormat, SubtitleLine, parse_subtitle_str};
+use super::{SubtitleFormat, SubtitleLine};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SubtitleTrackInfo {
@@ -180,6 +180,17 @@ pub async fn probe_subtitle_tracks(video_path: &Path) -> Result<Vec<SubtitleTrac
 
 /// Extracts and parses the best embedded Japanese subtitle track from `video_path`.
 pub async fn extract_embedded_subtitles(video_path: &Path) -> Result<Vec<SubtitleLine>> {
+    extract_embedded_subtitles_with_config(
+        video_path,
+        &crate::config::SubtitleFilterConfig::default(),
+    )
+    .await
+}
+
+pub async fn extract_embedded_subtitles_with_config(
+    video_path: &Path,
+    cfg: &crate::config::SubtitleFilterConfig,
+) -> Result<Vec<SubtitleLine>> {
     let tracks = probe_subtitle_tracks(video_path).await?;
     let track = select_best_japanese_track(&tracks)?;
     let (format, ffmpeg_fmt) = codec_to_format(&track.codec_name)
@@ -205,7 +216,7 @@ pub async fn extract_embedded_subtitles(video_path: &Path) -> Result<Vec<Subtitl
 
     let content = std::fs::read_to_string(&out_path)
         .context("failed to read extracted temporary subtitle file")?;
-    parse_subtitle_str(&content, format)
+    super::parse_subtitle_str_with_config(&content, format, cfg)
 }
 
 #[cfg(test)]
