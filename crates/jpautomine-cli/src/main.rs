@@ -1,4 +1,5 @@
 mod batch;
+mod ui;
 
 use std::path::PathBuf;
 
@@ -133,14 +134,23 @@ async fn main() -> Result<()> {
                     println!("\n[{}/{}] Mining {label}...", idx + 1, total_jobs);
                 }
 
+                let (tx, rx) = tokio::sync::mpsc::channel(64);
+                let listener = ui::spawn_progress_listener(rx);
+
                 let req = MineRequest {
                     video_path,
                     subtitle_path,
                     deck_override: deck.clone(),
                     dry_run,
                 };
-                match run_mining_pipeline(&config, &req, None).await {
+                let res = run_mining_pipeline(&config, &req, Some(tx)).await;
+                let _ = listener.await;
+
+                match res {
                     Ok(summary) => {
+                        if dry_run {
+                            println!("\n{}", ui::render_dry_run_table(&summary.candidates));
+                        }
                         println!(
                             "Processed '{}': {} subtitle lines, {} candidates, {} created, {} skipped",
                             summary.source_name,
