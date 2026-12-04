@@ -15,7 +15,7 @@ Automated Japanese sentence mining from video & subtitle files into **Anki** via
 
 ## Prerequisites
 
-1. **FFmpeg & FFprobe** on `PATH`.
+1. **[FFmpeg & FFprobe](https://ffmpeg.org/download.html)** on `PATH` (e.g. `winget install Gyan.FFmpeg` on Windows, `brew install ffmpeg` on macOS, or via your Linux package manager).
 2. **Anki** running with **AnkiConnect** (`http://127.0.0.1:8765`).
 3. **Sudachi system dictionary** (e.g. `system_core.dic`):
    * On first interactive run, `jpautomine` will prompt to download `system_core.dic` automatically, or you can run:
