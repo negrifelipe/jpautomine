@@ -606,8 +606,8 @@ impl MineView {
                 .column(Column::initial(90.0).at_least(60.0))
                 .column(Column::initial(60.0).at_least(40.0))
                 .column(Column::remainder().at_least(180.0))
-                .column(Column::initial(78.0).at_least(65.0))
-                .column(Column::initial(78.0).at_least(65.0))
+                .column(Column::initial(94.0).at_least(84.0))
+                .column(Column::initial(94.0).at_least(84.0))
                 .header(22.0, |mut header| {
                     header.col(|ui| {
                         ui.strong("");
@@ -644,11 +644,15 @@ impl MineView {
                     let mut audio_action: Option<(usize, Option<(PathBuf, u64, u64)>)> = None;
                     let mut image_action: Option<(usize, String, String, PathBuf, u64, u64)> = None;
 
+                    let padding_ms = state.config.media.audio_padding_ms;
+
                     body.rows(22.0, self.preview_rows.len(), |mut row| {
                         let row_idx = row.index();
                         let r = &mut self.preview_rows[row_idx];
                         let video_path = jobs.get(r.job_index).and_then(|j| j.video_path.clone());
                         let has_video = video_path.is_some();
+                        let (card_start_ms, card_end_ms) =
+                            card_audio_bounds_ms(r.card.start_ms, r.card.end_ms, padding_ms);
 
                         row.col(|ui| {
                             ui.checkbox(&mut r.selected, "");
@@ -665,9 +669,9 @@ impl MineView {
                                     "Stop sentence audio".to_string()
                                 } else {
                                     format!(
-                                        "Play sentence audio ({} - {})",
-                                        format_ms_short(r.card.start_ms),
-                                        format_ms_short(r.card.end_ms)
+                                        "Play card audio ({} - {})",
+                                        format_ms_full(card_start_ms),
+                                        format_ms_full(card_end_ms)
                                     )
                                 };
                                 if ui
@@ -692,7 +696,7 @@ impl MineView {
                                 } else {
                                     format!(
                                         "View screenshot at {}",
-                                        format_ms_short(
+                                        format_ms_full(
                                             r.card.start_ms.saturating_add(r.card.end_ms) / 2
                                         )
                                     )
@@ -742,11 +746,19 @@ impl MineView {
                             ui.add(egui::Label::new(&r.card.sentence).truncate())
                                 .on_hover_text(&r.card.sentence);
                         });
+                        let raw_tip = format!(
+                            "Subtitle: {} - {} (±{} ms padding)",
+                            format_ms_full(r.card.start_ms),
+                            format_ms_full(r.card.end_ms),
+                            padding_ms
+                        );
                         row.col(|ui| {
-                            ui.label(format_ms_short(r.card.start_ms));
+                            ui.label(format_ms_full(card_start_ms))
+                                .on_hover_text(&raw_tip);
                         });
                         row.col(|ui| {
-                            ui.label(format_ms_short(r.card.end_ms));
+                            ui.label(format_ms_full(card_end_ms))
+                                .on_hover_text(&raw_tip);
                         });
                     });
 
@@ -805,14 +817,16 @@ impl MineView {
     }
 }
 
-fn format_ms_short(ms: u64) -> String {
+fn card_audio_bounds_ms(start_ms: u64, end_ms: u64, padding_ms: u64) -> (u64, u64) {
+    let s = start_ms.saturating_sub(padding_ms);
+    let e = end_ms.saturating_add(padding_ms).max(s.saturating_add(100));
+    (s, e)
+}
+
+fn format_ms_full(ms: u64) -> String {
     let total_secs = ms / 1000;
     let m = (total_secs % 3600) / 60;
     let s = total_secs % 60;
     let h = total_secs / 3600;
-    if h > 0 {
-        format!("{h:02}:{m:02}:{s:02}.{:03}", ms % 1000)
-    } else {
-        format!("{m:02}:{s:02}.{:03}", ms % 1000)
-    }
+    format!("{h:02}:{m:02}:{s:02}.{:03}", ms % 1000)
 }

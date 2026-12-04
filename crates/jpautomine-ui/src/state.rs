@@ -10,7 +10,7 @@ use jpautomine_core::dictionary::download::{RecommendedDict, download_and_import
 use jpautomine_core::dictionary::{DictionaryCategory, DictionaryManager, InstalledDictionary};
 use jpautomine_core::events::MiningEvent;
 use jpautomine_core::media::{
-    compute_audio_window, extract_preview_audio_wav, extract_preview_screenshot,
+    extract_preview_audio_wav, extract_preview_card_audio, extract_preview_screenshot,
 };
 use jpautomine_core::pipeline::{
     AnalysisResult, ExportResult, MineRequest, analyze_mining_candidates, export_cards_to_anki,
@@ -18,7 +18,7 @@ use jpautomine_core::pipeline::{
 use jpautomine_core::tokenizer::download::{DownloadProgress, SudachiDictVariant, download_sudachi_dict};
 use jpautomine_core::tokenizer::resolve_sudachi_dict_path;
 
-use crate::preview_media::{AudioPreviewHandle, spawn_ffplay, spawn_os_wav_player};
+use crate::preview_media::{AudioPreviewHandle, spawn_ffplay_file, spawn_os_wav_player};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppTab {
@@ -520,37 +520,54 @@ impl AppState {
     ) -> u64 {
         self.audio_preview.stop();
         let play_id = self.audio_preview.allocate_id();
-        let (start_secs, dur_secs) =
-            compute_audio_window(start_ms, end_ms, self.config.media.audio_padding_ms);
-        let padding_ms = self.config.media.audio_padding_ms;
+        let media_cfg = self.config.media.clone();
         let handle = self.audio_preview.clone();
         let tx = self.tx.clone();
         let ctx = ctx.clone();
 
         self.runtime.spawn(async move {
-            let mut temp_wav: Option<PathBuf> = None;
-            let child_res = match spawn_ffplay(&video_path, start_secs, dur_secs) {
-                Ok(child) => Ok(child),
-                Err(_) => {
-                    let wav_path = std::env::temp_dir()
-                        .join(format!("jpautomine_preview_audio_{play_id}.wav"));
-                    match extract_preview_audio_wav(
-                        &video_path,
-                        start_ms,
-                        end_ms,
-                        padding_ms,
-                        &wav_path,
-                    )
-                    .await
-                    {
-                        Ok(()) => {
-                            temp_wav = Some(wav_path.clone());
-                            spawn_os_wav_player(&wav_path)
-                                .map_err(|e| format!("Failed to play preview audio: {e}"))
+            let mut temp_files: Vec<PathBuf> = Vec::new();
+            let card_audio_path = std::env::temp_dir().join(format!(
+                "jpautomine_preview_card_{play_id}.{}",
+                media_cfg.audio_format.extension()
+            ));
+
+            let child_res = match extract_preview_card_audio(
+                &video_path,
+                start_ms,
+                end_ms,
+                &media_cfg,
+                &card_audio_path,
+            )
+            .await
+            {
+                Ok(()) => {
+                    temp_files.push(card_audio_path.clone());
+                    match spawn_ffplay_file(&card_audio_path) {
+                        Ok(child) => Ok(child),
+                        Err(_) => {
+                            let wav_path = std::env::temp_dir()
+                                .join(format!("jpautomine_preview_audio_{play_id}.wav"));
+                            match extract_preview_audio_wav(
+                                &video_path,
+                                start_ms,
+                                end_ms,
+                                media_cfg.audio_padding_ms,
+                                &wav_path,
+                            )
+                            .await
+                            {
+                                Ok(()) => {
+                                    temp_files.push(wav_path.clone());
+                                    spawn_os_wav_player(&wav_path)
+                                        .map_err(|e| format!("Failed to play preview audio: {e}"))
+                                }
+                                Err(e) => Err(format!("{e:#}")),
+                            }
                         }
-                        Err(e) => Err(format!("{e:#}")),
                     }
                 }
+                Err(e) => Err(format!("{e:#}")),
             };
 
             let error = match child_res {
@@ -563,7 +580,7 @@ impl AppState {
                 Err(e) => Some(e),
             };
 
-            if let Some(p) = temp_wav {
+            for p in temp_files {
                 let _ = std::fs::remove_file(p);
             }
 

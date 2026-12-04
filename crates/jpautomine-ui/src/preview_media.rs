@@ -66,27 +66,13 @@ impl AudioPreviewHandle {
     }
 }
 
-pub fn spawn_ffplay(
-    video_path: &Path,
-    start_secs: f64,
-    duration_secs: f64,
-) -> std::io::Result<Child> {
+pub fn spawn_ffplay_file(audio_path: &Path) -> std::io::Result<Child> {
     let mut cmd = Command::new("ffplay");
-    cmd.args([
-        "-nodisp",
-        "-autoexit",
-        "-loglevel",
-        "error",
-        "-ss",
-        &format!("{start_secs:.3}"),
-        "-t",
-        &format!("{duration_secs:.3}"),
-        "-i",
-    ])
-    .arg(video_path)
-    .stdin(Stdio::null())
-    .stdout(Stdio::null())
-    .stderr(Stdio::null());
+    cmd.args(["-nodisp", "-autoexit", "-loglevel", "error"])
+        .arg(audio_path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
     apply_no_window(&mut cmd);
     cmd.spawn()
 }

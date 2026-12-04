@@ -243,6 +243,19 @@ async fn run_ffmpeg(args: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// Extracts the exact card sentence audio clip (`.opus`/`.mp3`) for interactive UI preview.
+pub async fn extract_preview_card_audio(
+    video_path: &Path,
+    start_ms: u64,
+    end_ms: u64,
+    cfg: &MediaConfig,
+    out_path: &Path,
+) -> Result<()> {
+    let (start_secs, dur_secs) = compute_audio_window(start_ms, end_ms, cfg.audio_padding_ms);
+    let args = build_audio_args(video_path, out_path, start_secs, dur_secs, cfg);
+    run_ffmpeg(&args).await
+}
+
 /// Extracts a single-sentence WAV clip for interactive UI preview.
 pub async fn extract_preview_audio_wav(
     video_path: &Path,
