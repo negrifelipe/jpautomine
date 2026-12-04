@@ -40,6 +40,126 @@ pub fn glossary_json_to_html(raw: &str) -> String {
     out
 }
 
+/// Renders each top-level glossary entry in `raw` as an HTML string.
+pub fn glossary_json_to_items(raw: &str) -> Vec<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
+        return vec![escape_html(trimmed).replace('\n', "<br>")];
+    };
+    match &val {
+        Value::Array(items) => items
+            .iter()
+            .map(|item| {
+                let mut out = String::new();
+                render_value(item, &mut out);
+                out
+            })
+            .filter(|s| !s.is_empty())
+            .collect(),
+        _ => {
+            let mut out = String::new();
+            render_value(&val, &mut out);
+            if out.is_empty() { vec![] } else { vec![out] }
+        }
+    }
+}
+
+/// Formats `raw` using Yomitan's `compactGlossaries` rule:
+/// - 1 item: rendered directly
+/// - >1 items & `compact == true`: joined with `" | "`
+/// - >1 items & `compact == false`: `<ul><li>...</li></ul>`
+pub fn glossary_json_to_html_with_compact(raw: &str, compact: bool) -> String {
+    let items = glossary_json_to_items(raw);
+    match items.len() {
+        0 => String::new(),
+        1 => items.into_iter().next().unwrap_or_default(),
+        _ if compact => items.join(" | "),
+        _ => {
+            let mut out = String::from("<ul>");
+            for item in items {
+                out.push_str("<li>");
+                out.push_str(&item);
+                out.push_str("</li>");
+            }
+            out.push_str("</ul>");
+            out
+        }
+    }
+}
+
+/// Extracts plain text items from a raw Yomitan glossary JSON string.
+pub fn glossary_json_to_plain_items(raw: &str) -> Vec<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
+        return vec![trimmed.to_string()];
+    };
+    match &val {
+        Value::Array(items) => items
+            .iter()
+            .map(|item| {
+                let mut out = String::new();
+                render_plain_value(item, &mut out);
+                out.trim().to_string()
+            })
+            .filter(|s| !s.is_empty())
+            .collect(),
+        _ => {
+            let mut out = String::new();
+            render_plain_value(&val, &mut out);
+            let t = out.trim().to_string();
+            if t.is_empty() { vec![] } else { vec![t] }
+        }
+    }
+}
+
+fn render_plain_value(val: &Value, out: &mut String) {
+    match val {
+        Value::Null | Value::Bool(_) => {}
+        Value::Number(n) => out.push_str(&n.to_string()),
+        Value::String(s) => out.push_str(s),
+        Value::Array(arr) => {
+            for item in arr {
+                render_plain_value(item, out);
+            }
+        }
+        Value::Object(map) => {
+            if let Some(ty) = map.get("type").and_then(Value::as_str) {
+                match ty {
+                    "structured-content" => {
+                        if let Some(content) = map.get("content") {
+                            render_plain_value(content, out);
+                        }
+                        return;
+                    }
+                    "text" => {
+                        if let Some(text) = map.get("text").and_then(Value::as_str) {
+                            out.push_str(text);
+                        }
+                        return;
+                    }
+                    "image" => return,
+                    _ => {}
+                }
+            }
+            if let Some(tag) = map.get("tag").and_then(Value::as_str)
+                && tag.eq_ignore_ascii_case("br")
+            {
+                out.push('\n');
+                return;
+            }
+            if let Some(content) = map.get("content") {
+                render_plain_value(content, out);
+            }
+        }
+    }
+}
+
 fn render_value(val: &Value, out: &mut String) {
     match val {
         Value::Null | Value::Bool(_) => {}
@@ -232,6 +352,27 @@ mod tests {
         assert_eq!(
             html,
             "<div style=\"font-size: 90%\" data-content=\"glossary\"><ruby>食<rt>た</rt></ruby><br>alert(1)</div>"
+        );
+    }
+
+    #[test]
+    fn formats_compact_and_non_compact_and_plain_glossaries() {
+        let raw = r#"["to eat", "to consume"]"#;
+        assert_eq!(
+            glossary_json_to_html_with_compact(raw, true),
+            "to eat | to consume"
+        );
+        assert_eq!(
+            glossary_json_to_html_with_compact(raw, false),
+            "<ul><li>to eat</li><li>to consume</li></ul>"
+        );
+        assert_eq!(
+            glossary_json_to_html_with_compact(r#"["single"]"#, true),
+            "single"
+        );
+        assert_eq!(
+            glossary_json_to_plain_items(raw),
+            vec!["to eat".to_string(), "to consume".to_string()]
         );
     }
 }

@@ -17,7 +17,8 @@ pub struct Config {
     pub filters: FilterConfig,
     pub tokenizer: TokenizerConfig,
     pub media: MediaConfig,
-    /// Maps **Anki Note Type field name -> `CardData` key**.
+    pub glossary: GlossaryConfig,
+    /// Maps **Anki Note Type field name -> `CardData` key or Yomitan `{marker}` template**.
     pub field_mapping: BTreeMap<String, String>,
 }
 
@@ -28,6 +29,7 @@ impl Default for Config {
             filters: FilterConfig::default(),
             tokenizer: TokenizerConfig::default(),
             media: MediaConfig::default(),
+            glossary: GlossaryConfig::default(),
             field_mapping: default_field_mapping(),
         }
     }
@@ -109,6 +111,15 @@ impl Default for FilterConfig {
 #[serde(default)]
 pub struct TokenizerConfig {
     pub sudachi_dict_path: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct GlossaryConfig {
+    /// When `true`, joins multiple definitions in a dictionary with ` | ` instead of `<ul><li>...</li></ul>`.
+    pub compact_glossaries: bool,
+    /// When `true`, omits repeated dictionary tags on consecutive entries from the same dictionary.
+    pub compact_tags: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
