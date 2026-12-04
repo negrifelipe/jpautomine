@@ -65,7 +65,6 @@ pub enum UiMessage {
         result: Result<ExportResult, String>,
     },
     BatchExportDone,
-    StatusError(String),
 }
 
 pub struct AppState {

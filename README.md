@@ -6,6 +6,7 @@ Automated Japanese sentence mining from video & subtitle files into **Anki** via
 
 * `crates/jpautomine-core`: Pure Rust mining engine (config, `.srt`/`.vtt`/`.ass` parsing, embedded subtitle extraction via `ffprobe`/`ffmpeg`, Sudachi morphological analysis, `i+1` & frequency filtering, `hoshidicts` Yomitan dictionary lookup & structured-content HTML rendering, concurrent FFmpeg media extraction, and AnkiConnect batch upload).
 * `crates/jpautomine-cli`: Ergonomic CLI (`jpautomine`) with `indicatif` progress bars, `--dry-run` preview table, and automatic batch directory pairing.
+* `crates/jpautomine-ui`: Lightweight native desktop GUI (`jpautomine-ui`) built with `egui`/`eframe`, featuring a guided 5-step first-run setup wizard, categorized dictionary manager, drag-and-drop mining with interactive candidate preview, and full settings editor.
 
 ## Prerequisites
 
@@ -18,6 +19,19 @@ Automated Japanese sentence mining from video & subtitle files into **Anki** via
 4. **Yomitan dictionaries** (`.zip` files for terms, frequencies, and pitch accent):
    * On first interactive run, `jpautomine` will prompt to download and import the recommended dictionaries (**JMdict**, **JMnedict**, **Jiten**, **BCCWJ**, **アクセント辞典**), or you can run:
      `jpautomine dict download-recommended` (optionally `--only jmdict --only bccwj`).
+
+## Desktop GUI (`jpautomine-ui`)
+
+Build and run the native desktop app:
+
+```bash
+cargo run --release -p jpautomine-ui
+```
+
+* **First-Run Setup Wizard**: Guides you through downloading Sudachi V1, installing recommended Yomitan dictionaries, selecting Anki known-word decks & target deck/note type, and configuring `[field_mapping]` with a Yomitan-style token dropdown or custom HTML.
+* **Mine Tab**: Drag & drop video/subtitle files or folders, override subtitle pairing per episode, run an interactive dry-run preview with checkboxes, and export selected cards to Anki with live progress.
+* **Dictionaries Tab**: View installed dictionaries categorized by **Term**, **Frequency**, and **Pitch**, reorder priority with ↑/↓, toggle enabled state, or import `.zip` dictionaries.
+* **Settings Tab**: Edit `[anki]`, `[field_mapping]`, `[filters]` (including `ignored.txt`), `[glossary]`, `[media]`, and `[tokenizer]` options, switch Dark/Light theme, or re-run the setup wizard.
 
 ## CLI Usage
 

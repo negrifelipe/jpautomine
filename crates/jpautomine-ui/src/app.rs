@@ -1,6 +1,7 @@
 use eframe::egui;
 
 use crate::state::{AppState, AppTab, ThemePreference, UiMessage};
+use crate::views::config::ConfigView;
 use crate::views::dictionaries::DictionariesView;
 use crate::views::mine::MineView;
 use crate::views::onboarding::OnboardingView;
@@ -10,6 +11,7 @@ pub struct JpAutoMineApp {
     pub onboarding: OnboardingView,
     pub dictionaries: DictionariesView,
     pub mine: MineView,
+    pub config: ConfigView,
     initial_refresh_sent: bool,
 }
 
@@ -17,11 +19,14 @@ impl JpAutoMineApp {
     pub fn new(state: AppState) -> Self {
         let mut onboarding = OnboardingView::default();
         onboarding.sync_from_config(&state);
+        let mut config = ConfigView::default();
+        config.sync_from_config(&state);
         Self {
             state,
             onboarding,
             dictionaries: DictionariesView::default(),
             mine: MineView::default(),
+            config,
             initial_refresh_sent: false,
         }
     }
@@ -126,10 +131,6 @@ impl JpAutoMineApp {
                 UiMessage::BatchExportDone => {
                     self.mine.handle_batch_export_done(&mut self.state);
                 }
-                UiMessage::StatusError(err) => {
-                    self.state.busy_label = None;
-                    self.state.status_banner = Some((true, err));
-                }
             }
         }
     }
@@ -223,7 +224,13 @@ impl eframe::App for JpAutoMineApp {
                 AppTab::Mine => self.mine.show(ui, &mut self.state),
                 AppTab::Dictionaries => self.dictionaries.show(ui, &mut self.state),
                 AppTab::Config => {
-                    ui.heading("Settings");
+                    let ctx = ui.ctx().clone();
+                    self.config.ui(ui, &ctx, &mut self.state);
+                    if self.config.rerun_wizard_requested {
+                        self.config.rerun_wizard_requested = false;
+                        self.onboarding.sync_from_config(&self.state);
+                        self.state.show_onboarding = true;
+                    }
                 }
             }
         });
