@@ -1,16 +1,21 @@
 use eframe::egui;
 
 use crate::state::{AppState, AppTab, ThemePreference, UiMessage};
+use crate::views::onboarding::OnboardingView;
 
 pub struct JpAutoMineApp {
     pub state: AppState,
+    pub onboarding: OnboardingView,
     initial_refresh_sent: bool,
 }
 
 impl JpAutoMineApp {
     pub fn new(state: AppState) -> Self {
+        let mut onboarding = OnboardingView::default();
+        onboarding.sync_from_config(&state);
         Self {
             state,
+            onboarding,
             initial_refresh_sent: false,
         }
     }
@@ -125,11 +130,7 @@ impl eframe::App for JpAutoMineApp {
 
         if self.state.show_onboarding {
             egui::CentralPanel::default().show(ui, |ui| {
-                ui.heading("Welcome to jpautomine");
-                ui.label("First-run setup wizard placeholder.");
-                if ui.button("Skip to Main App").clicked() {
-                    self.state.show_onboarding = false;
-                }
+                self.onboarding.show(ui, &mut self.state);
             });
             return;
         }
