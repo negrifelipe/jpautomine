@@ -606,6 +606,8 @@ impl MineView {
                 .column(Column::initial(90.0).at_least(60.0))
                 .column(Column::initial(60.0).at_least(40.0))
                 .column(Column::remainder().at_least(180.0))
+                .column(Column::initial(78.0).at_least(65.0))
+                .column(Column::initial(78.0).at_least(65.0))
                 .header(22.0, |mut header| {
                     header.col(|ui| {
                         ui.strong("");
@@ -627,6 +629,12 @@ impl MineView {
                     });
                     header.col(|ui| {
                         ui.strong("Sentence");
+                    });
+                    header.col(|ui| {
+                        ui.strong("Start");
+                    });
+                    header.col(|ui| {
+                        ui.strong("End");
                     });
                 })
                 .body(|body| {
@@ -733,6 +741,12 @@ impl MineView {
                         row.col(|ui| {
                             ui.add(egui::Label::new(&r.card.sentence).truncate())
                                 .on_hover_text(&r.card.sentence);
+                        });
+                        row.col(|ui| {
+                            ui.label(format_ms_short(r.card.start_ms));
+                        });
+                        row.col(|ui| {
+                            ui.label(format_ms_short(r.card.end_ms));
                         });
                     });
 
