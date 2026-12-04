@@ -1,7 +1,10 @@
+pub mod ass;
 pub mod srt;
 pub mod vtt;
 
+use std::path::Path;
 use std::sync::LazyLock;
+use anyhow::{Context, Result};
 use regex::Regex;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,4 +53,31 @@ pub(crate) fn is_non_spoken_line(text: &str) -> bool {
             || ('\u{3400}'..='\u{4DBF}').contains(&c) // CJK Ext A
     });
     !has_spoken_char
+}
+
+/// Parses subtitle content according to `format`.
+pub fn parse_subtitle_str(content: &str, format: SubtitleFormat) -> Result<Vec<SubtitleLine>> {
+    match format {
+        SubtitleFormat::Srt => srt::parse_srt(content),
+        SubtitleFormat::Vtt => vtt::parse_vtt(content),
+        SubtitleFormat::Ass => ass::parse_ass(content),
+    }
+}
+
+/// Detects subtitle format from file extension and parses the file.
+pub fn parse_subtitle_file(path: &Path) -> Result<Vec<SubtitleLine>> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    let format = match ext.as_str() {
+        "srt" => SubtitleFormat::Srt,
+        "vtt" => SubtitleFormat::Vtt,
+        "ass" | "ssa" => SubtitleFormat::Ass,
+        other => anyhow::bail!("unsupported subtitle extension: .{other}"),
+    };
+    let content = std::fs::read_to_string(path)
+        .with_context(|| format!("failed to read subtitle file {}", path.display()))?;
+    parse_subtitle_str(&content, format)
 }
