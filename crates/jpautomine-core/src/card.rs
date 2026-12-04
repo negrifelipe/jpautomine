@@ -520,7 +520,7 @@ impl CardData {
             "pitch_accent" => self.pitch_accent.clone(),
             "pitch-accents" => render_pitch_accents(&self.pitches, &self.reading),
             "pitch-accent-positions" => render_pitch_positions(&self.pitches),
-            "pitch-accent-categories" => render_pitch_categories(&self.pitches),
+            "pitch-accent-categories" => render_pitch_categories(&self.pitches, &self.reading),
             "pitch-accent-graphs" | "pitch-accent-graphs-jj" => {
                 render_pitch_graphs(&self.pitches, &self.reading)
             }
@@ -736,6 +736,14 @@ fn render_glossary_single(
     out
 }
 
+const YOMITAN_COMPACT_GLOSSARY_STYLE: &str = concat!(
+    "<style>",
+    ".yomitan-glossary ul[data-sc-content=\"glossary\"] > li:not(:first-child)::before { white-space: pre-wrap; content: \" | \"; display: inline; color: rgb(119, 119, 119); }\n",
+    ".yomitan-glossary ul[data-sc-content=\"glossary\"] > li { display: inline; }\n",
+    ".yomitan-glossary ul[data-sc-content=\"glossary\"] { display: inline; list-style: none; padding-left: 0px; }",
+    "</style>"
+);
+
 fn render_yomitan_glossaries(
     items: &[GlossaryItem],
     opts: &GlossaryConfig,
@@ -786,6 +794,9 @@ fn render_yomitan_glossaries(
             prev_dict = Some(g.dict_name.as_str());
         }
         out.push_str("</ol>");
+    }
+    if opts.compact_glossaries && out.contains("data-sc-content=\"glossary\"") {
+        out.push_str(YOMITAN_COMPACT_GLOSSARY_STYLE);
     }
     out.push_str("</div>");
     out
@@ -853,18 +864,46 @@ fn render_pitch_positions(pitches: &[PitchInfo]) -> String {
     out
 }
 
-fn pitch_category(position: i32) -> &'static str {
+fn count_morae(reading: &str) -> usize {
+    reading
+        .chars()
+        .filter(|&c| {
+            !matches!(
+                c,
+                'ゃ' | 'ゅ' | 'ょ' | 'ぁ' | 'ぃ' | 'ぅ' | 'ぇ' | 'ぉ'
+                    | 'ャ' | 'ュ' | 'ョ' | 'ァ' | 'ィ' | 'ゥ' | 'ェ' | 'ォ'
+                    | 'ゎ' | 'ヮ'
+            )
+        })
+        .count()
+}
+
+fn pitch_category(position: i32, pattern: &str, mora_count: usize) -> &'static str {
+    if pattern.contains("尾高") {
+        return "odaka";
+    }
+    if pattern.contains("平板") {
+        return "heiban";
+    }
+    if pattern.contains("頭高") {
+        return "atamadaka";
+    }
+    if pattern.contains("中高") {
+        return "nakadaka";
+    }
     match position {
         0 => "heiban",
         1 => "atamadaka",
+        n if mora_count > 1 && (n as usize) >= mora_count => "odaka",
         _ => "nakadaka",
     }
 }
 
-fn render_pitch_categories(pitches: &[PitchInfo]) -> String {
+fn render_pitch_categories(pitches: &[PitchInfo], reading: &str) -> String {
+    let mora_count = count_morae(reading);
     let mut cats: Vec<&'static str> = Vec::new();
     for p in pitches {
-        let cat = pitch_category(p.position);
+        let cat = pitch_category(p.position, &p.pattern, mora_count);
         if !cats.contains(&cat) {
             cats.push(cat);
         }
@@ -1285,5 +1324,29 @@ mod tests {
 
         map.insert("Audio".into(), "{audio}".into());
         assert!(uses_expression_audio(&map));
+    }
+
+    #[test]
+    fn compact_structured_glossary_and_odaka_pitch_category() {
+        let mut card = CardData::sample_preview(&[]);
+        card.glossaries = vec![GlossaryItem {
+            dict_name: "JMdict".into(),
+            raw_glossary: r#"{"type":"structured-content","content":{"tag":"ul","data":{"content":"glossary"},"style":{"listStyleType":"circle"},"content":[{"tag":"li","content":"teaching"},{"tag":"li","content":"instruction"}]}}"#.into(),
+            definition_tags: String::new(),
+            term_tags: String::new(),
+        }];
+        let compact = GlossaryConfig {
+            compact_glossaries: true,
+            compact_tags: false,
+        };
+        let html = card.resolve_marker("glossary", &compact).unwrap();
+        assert!(html.contains("data-sc-content=\"glossary\""));
+        assert!(html.contains("<span><ul"));
+        assert!(html.contains("<style>.yomitan-glossary ul[data-sc-content=\"glossary\"]"));
+
+        assert_eq!(pitch_category(0, "", 2), "heiban");
+        assert_eq!(pitch_category(1, "", 2), "atamadaka");
+        assert_eq!(pitch_category(2, "", 2), "odaka");
+        assert_eq!(pitch_category(2, "", 3), "nakadaka");
     }
 }

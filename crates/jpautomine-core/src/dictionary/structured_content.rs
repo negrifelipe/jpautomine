@@ -177,7 +177,9 @@ fn render_value(val: &Value, out: &mut String) {
                 match ty {
                     "structured-content" => {
                         if let Some(content) = map.get("content") {
+                            out.push_str("<span>");
                             render_value(content, out);
+                            out.push_str("</span>");
                         }
                         return;
                     }
@@ -229,7 +231,7 @@ fn render_value(val: &Value, out: &mut String) {
             if let Some(data) = map.get("data").and_then(Value::as_object) {
                 for (k, v) in data {
                     if let Some(s) = v.as_str() {
-                        out.push_str(" data-");
+                        out.push_str(" data-sc-");
                         out.push_str(&sanitize_attr_name(k));
                         out.push_str("=\"");
                         out.push_str(&escape_html(s));
@@ -298,7 +300,11 @@ fn render_style(style: &serde_json::Map<String, Value>) -> String {
         };
         parts.push(format!("{}: {}", camel_to_kebab(k), val_str));
     }
-    parts.join("; ")
+    let mut joined = parts.join("; ");
+    if !joined.is_empty() {
+        joined.push(';');
+    }
+    joined
 }
 
 fn camel_to_kebab(s: &str) -> String {
@@ -351,7 +357,7 @@ mod tests {
         let html = glossary_json_to_html(raw);
         assert_eq!(
             html,
-            "<div style=\"font-size: 90%\" data-content=\"glossary\"><ruby>食<rt>た</rt></ruby><br>alert(1)</div>"
+            "<span><div style=\"font-size: 90%;\" data-sc-content=\"glossary\"><ruby>食<rt>た</rt></ruby><br>alert(1)</div></span>"
         );
     }
 
