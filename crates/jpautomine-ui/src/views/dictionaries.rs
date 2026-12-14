@@ -115,7 +115,7 @@ impl DictionariesView {
                         );
                     }
                     ui.add_space(8.0);
-                    ui.horizontal_wrapped(|ui| {
+                    ui.horizontal(|ui| {
                         if ui
                             .add_enabled(!busy, egui::Button::new("Download & Import"))
                             .clicked()
@@ -149,7 +149,7 @@ impl DictionariesView {
                     ui.label(format!(
                         "Remove '{dir_name}' from disk and manifest? This cannot be undone."
                     ));
-                    ui.horizontal_wrapped(|ui| {
+                    ui.horizontal(|ui| {
                         if ui.button("Remove").clicked() {
                             if let Ok(mut mgr) = DictionaryManager::open_default() {
                                 let _ = mgr.remove(&dir_name);
@@ -184,14 +184,16 @@ impl DictionariesView {
                 }
 
                 egui::Grid::new(format!("dict_grid_{title}"))
-                    .num_columns(6)
-                    .spacing([10.0, 6.0])
+                    .num_columns(7)
+                    .spacing([12.0, 6.0])
+                    .max_col_width(340.0)
                     .striped(true)
                     .show(ui, |ui| {
                         ui.strong("#");
                         ui.strong("On");
                         ui.strong("Name");
-                        ui.strong("Entries / Marker");
+                        ui.strong("Entries");
+                        ui.strong("Marker");
                         ui.strong("Priority");
                         ui.strong("");
                         ui.end_row();
@@ -228,20 +230,18 @@ impl DictionariesView {
                                     (d.pitch, "pitch-accent-positions".to_string())
                                 }
                             };
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label(format!("{count}"));
-                                if ui
-                                    .small_button(&marker)
-                                    .on_hover_text("Click to copy Yomitan marker")
-                                    .clicked()
-                                {
-                                    ui.ctx().copy_text(marker.clone());
-                                    state.status_banner =
-                                        Some((false, format!("Copied marker: {marker}")));
-                                }
-                            });
+                            ui.label(format!("{count}"));
+                            if ui
+                                .small_button(&marker)
+                                .on_hover_text("Click to copy Yomitan marker")
+                                .clicked()
+                            {
+                                ui.ctx().copy_text(marker.clone());
+                                state.status_banner =
+                                    Some((false, format!("Copied marker: {marker}")));
+                            }
 
-                            ui.horizontal_wrapped(|ui| {
+                            ui.horizontal(|ui| {
                                 if ui
                                     .add_enabled(!busy && idx > 0, egui::Button::new("↑").small())
                                     .on_disabled_hover_text(busy_hint)
