@@ -31,7 +31,7 @@ impl DictionariesView {
 
         let busy = state.busy_label.is_some();
         let busy_hint = "Wait for the current operation to finish before modifying dictionaries.";
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if ui
                 .add_enabled(!busy, egui::Button::new("Import .zip..."))
                 .on_disabled_hover_text(busy_hint)
@@ -65,7 +65,10 @@ impl DictionariesView {
 
         ui.separator();
 
-        egui::ScrollArea::vertical().show(ui, |ui| {
+        egui::ScrollArea::both()
+            .id_salt("dicts_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
             let term_dicts = state.term_dicts.clone();
             let freq_dicts = state.freq_dicts.clone();
             let pitch_dicts = state.pitch_dicts.clone();
@@ -112,7 +115,7 @@ impl DictionariesView {
                         );
                     }
                     ui.add_space(8.0);
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         if ui
                             .add_enabled(!busy, egui::Button::new("Download & Import"))
                             .clicked()
@@ -146,7 +149,7 @@ impl DictionariesView {
                     ui.label(format!(
                         "Remove '{dir_name}' from disk and manifest? This cannot be undone."
                     ));
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         if ui.button("Remove").clicked() {
                             if let Ok(mut mgr) = DictionaryManager::open_default() {
                                 let _ = mgr.remove(&dir_name);
@@ -225,7 +228,7 @@ impl DictionariesView {
                                     (d.pitch, "pitch-accent-positions".to_string())
                                 }
                             };
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
                                 ui.label(format!("{count}"));
                                 if ui
                                     .small_button(&marker)
@@ -238,7 +241,7 @@ impl DictionariesView {
                                 }
                             });
 
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
                                 if ui
                                     .add_enabled(!busy && idx > 0, egui::Button::new("↑").small())
                                     .on_disabled_hover_text(busy_hint)

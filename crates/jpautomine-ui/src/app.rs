@@ -204,66 +204,128 @@ impl eframe::App for JpAutoMineApp {
             return;
         }
 
-        egui::Panel::left("sidebar")
-            .resizable(false)
-            .default_size(210.0)
-            .show(ui, |ui| {
-                ui.add_space(8.0);
-                ui.heading("jpautomine");
-                ui.label("Japanese Sentence Mining");
-                ui.separator();
-
-                for (tab, label) in [
-                    (AppTab::Mine, "Mine"),
-                    (AppTab::Dictionaries, "Dictionaries"),
-                    (AppTab::Config, "Settings"),
-                ] {
-                    let selected = self.state.active_tab == tab;
-                    if ui
-                        .add_sized([ui.available_width(), 32.0], egui::Button::selectable(selected, label))
-                        .clicked()
-                    {
-                        self.state.active_tab = tab;
+        let compact_nav = ui.available_width() < 700.0;
+        if compact_nav {
+            egui::Panel::top("compact_nav").show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.strong("jpautomine");
+                    ui.separator();
+                    for (tab, label) in [
+                        (AppTab::Mine, "Mine"),
+                        (AppTab::Dictionaries, "Dictionaries"),
+                        (AppTab::Config, "Settings"),
+                    ] {
+                        let selected = self.state.active_tab == tab;
+                        if ui.selectable_label(selected, label).clicked() {
+                            self.state.active_tab = tab;
+                        }
                     }
-                }
-
-                ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-                    ui.add_space(8.0);
+                    ui.separator();
+                    let theme_label = match self.state.theme {
+                        ThemePreference::Dark => "Theme: Dark",
+                        ThemePreference::Light => "Theme: Light",
+                    };
+                    if ui.small_button(theme_label).clicked() {
+                        self.state.theme = match self.state.theme {
+                            ThemePreference::Dark => ThemePreference::Light,
+                            ThemePreference::Light => ThemePreference::Dark,
+                        };
+                    }
                     if ui
                         .add_enabled(
                             self.state.busy_label.is_none(),
-                            egui::Button::new("Run Setup Wizard"),
+                            egui::Button::new("Setup Wizard").small(),
                         )
                         .on_disabled_hover_text("Wait for the current operation to finish.")
                         .clicked()
                     {
                         self.state.show_onboarding = true;
                     }
-                    let theme_label = match self.state.theme {
-                        ThemePreference::Dark => "Theme: Dark",
-                        ThemePreference::Light => "Theme: Light",
+                    let anki_text = match self.state.anki_connected {
+                        Some(true) => "Anki: Connected",
+                        Some(false) => "Anki: Offline",
+                        None => "Anki: ...",
                     };
-                    if ui.button(theme_label).clicked() {
-                        self.state.theme = match self.state.theme {
-                            ThemePreference::Dark => ThemePreference::Light,
-                            ThemePreference::Light => ThemePreference::Dark,
-                        };
-                    }
-                    ui.separator();
+                    ui.small(anki_text);
                     let sudachi_text = if self.state.sudachi_path.is_some() {
                         "Sudachi: Ready"
                     } else {
                         "Sudachi: Missing"
                     };
-                    ui.label(sudachi_text);
-                    let anki_text = match self.state.anki_connected {
-                        Some(true) => "AnkiConnect: Connected",
-                        Some(false) => "AnkiConnect: Offline",
-                        None => "AnkiConnect: Checking...",
-                    };
-                    ui.label(anki_text);
+                    ui.small(sudachi_text);
                 });
             });
+        } else {
+            egui::Panel::left("sidebar")
+                .resizable(true)
+                .default_size(195.0)
+                .min_size(150.0)
+                .max_size(260.0)
+                .show(ui, |ui| {
+                    egui::ScrollArea::vertical()
+                        .id_salt("sidebar_scroll")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            ui.add_space(8.0);
+                            ui.heading("jpautomine");
+                            ui.label("Japanese Sentence Mining");
+                            ui.separator();
+
+                            for (tab, label) in [
+                                (AppTab::Mine, "Mine"),
+                                (AppTab::Dictionaries, "Dictionaries"),
+                                (AppTab::Config, "Settings"),
+                            ] {
+                                let selected = self.state.active_tab == tab;
+                                if ui
+                                    .add_sized(
+                                        [ui.available_width(), 32.0],
+                                        egui::Button::selectable(selected, label),
+                                    )
+                                    .clicked()
+                                {
+                                    self.state.active_tab = tab;
+                                }
+                            }
+
+                            ui.add_space(12.0);
+                            ui.separator();
+                            let anki_text = match self.state.anki_connected {
+                                Some(true) => "AnkiConnect: Connected",
+                                Some(false) => "AnkiConnect: Offline",
+                                None => "AnkiConnect: Checking...",
+                            };
+                            ui.label(anki_text);
+                            let sudachi_text = if self.state.sudachi_path.is_some() {
+                                "Sudachi: Ready"
+                            } else {
+                                "Sudachi: Missing"
+                            };
+                            ui.label(sudachi_text);
+                            ui.add_space(4.0);
+                            let theme_label = match self.state.theme {
+                                ThemePreference::Dark => "Theme: Dark",
+                                ThemePreference::Light => "Theme: Light",
+                            };
+                            if ui.button(theme_label).clicked() {
+                                self.state.theme = match self.state.theme {
+                                    ThemePreference::Dark => ThemePreference::Light,
+                                    ThemePreference::Light => ThemePreference::Dark,
+                                };
+                            }
+                            if ui
+                                .add_enabled(
+                                    self.state.busy_label.is_none(),
+                                    egui::Button::new("Run Setup Wizard"),
+                                )
+                                .on_disabled_hover_text("Wait for the current operation to finish.")
+                                .clicked()
+                            {
+                                self.state.show_onboarding = true;
+                            }
+                        });
+                });
+        }
 
         egui::CentralPanel::default().show(ui, |ui| {
             if let Some(label) = self.state.busy_label.clone() {
@@ -311,7 +373,7 @@ impl eframe::App for JpAutoMineApp {
                 } else {
                     egui::Color32::from_rgb(80, 180, 110)
                 };
-                ui.colored_label(color, msg);
+                ui.add(egui::Label::new(egui::RichText::new(msg).color(color)).wrap());
                 ui.separator();
             }
             match self.state.active_tab {

@@ -399,10 +399,8 @@ impl MineView {
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui, state: &mut AppState) {
-        ui.heading("Mine Vocabulary");
-        ui.label("Drop video files, subtitle files, or a season folder below to mine i+1 sentences into Anki.");
-        ui.add_space(6.0);
-
+        let viewport_w = ui.available_width();
+        let viewport_h = ui.available_height();
         let busy = state.busy_label.is_some();
         let busy_hint = "Wait for the current operation to finish.";
 
@@ -419,6 +417,15 @@ impl MineView {
         }
         let hovering_files = ui.ctx().input(|i| !i.raw.hovered_files.is_empty());
 
+        egui::ScrollArea::vertical()
+            .id_salt("mine_main_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let content_top = ui.cursor().top();
+                ui.heading("Mine Vocabulary");
+                ui.label("Drop video files, subtitle files, or a season folder below to mine i+1 sentences into Anki.");
+                ui.add_space(6.0);
+
         let drop_stroke = if hovering_files {
             egui::Stroke::new(2.0, egui::Color32::from_rgb(80, 170, 240))
         } else {
@@ -428,7 +435,7 @@ impl MineView {
         egui::Frame::group(ui.style())
             .stroke(drop_stroke)
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if ui
                         .add_enabled(!busy, egui::Button::new("Select File(s)..."))
                         .on_disabled_hover_text(busy_hint)
@@ -466,7 +473,7 @@ impl MineView {
                 });
 
                 ui.add_space(4.0);
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label("Target Deck Override (optional):");
                     if state.decks.is_empty() {
                         ui.add(
@@ -604,7 +611,7 @@ impl MineView {
         }
 
         ui.add_space(6.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if ui
                 .add_enabled(
                     !busy && !self.jobs.is_empty(),
@@ -667,21 +674,36 @@ impl MineView {
 
         if !self.sync_notes.is_empty() {
             ui.add_space(4.0);
-            for note in &self.sync_notes {
-                ui.colored_label(egui::Color32::from_rgb(90, 190, 140), note);
-            }
+            egui::ScrollArea::vertical()
+                .id_salt("mine_sync_notes_scroll")
+                .max_height(85.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    for note in &self.sync_notes {
+                        ui.colored_label(egui::Color32::from_rgb(90, 190, 140), note);
+                    }
+                });
         }
 
         if !self.warnings.is_empty() {
             ui.add_space(4.0);
-            for w in &self.warnings {
-                ui.colored_label(egui::Color32::from_rgb(220, 160, 60), format!("Warning: {w}"));
-            }
+            egui::ScrollArea::vertical()
+                .id_salt("mine_warnings_scroll")
+                .max_height(85.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    for w in &self.warnings {
+                        ui.colored_label(
+                            egui::Color32::from_rgb(220, 160, 60),
+                            format!("Warning: {w}"),
+                        );
+                    }
+                });
         }
 
         if !self.preview_rows.is_empty() {
             ui.separator();
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 let selected_count = self.preview_rows.iter().filter(|r| r.selected).count();
                 ui.strong(format!(
                     "Candidate Preview ({selected_count}/{} selected)",
@@ -700,9 +722,22 @@ impl MineView {
             });
 
             let ctx = ui.ctx().clone();
-            TableBuilder::new(ui)
-                .striped(true)
-                .resizable(true)
+            let table_h = (viewport_h - (ui.cursor().top() - content_top) - 16.0).max(240.0);
+            let table_w = (viewport_w - 16.0).max(860.0);
+            egui::ScrollArea::horizontal()
+                .id_salt("mine_preview_hscroll")
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    ui.set_min_width(table_w);
+                    ui.set_max_width(table_w);
+                    TableBuilder::new(ui)
+                        .id_salt("mine_preview_table")
+                        .striped(true)
+                        .resizable(true)
+                        .vscroll(true)
+                        .min_scrolled_height(table_h)
+                        .max_scroll_height(table_h)
+                        .auto_shrink([false, true])
                 .column(Column::exact(28.0))
                 .column(Column::exact(84.0))
                 .column(Column::initial(120.0).at_least(70.0))
@@ -881,7 +916,9 @@ impl MineView {
                         state.spawn_preview_image(&ctx, word, sentence, vp, start_ms, end_ms);
                     }
                 });
+                });
         }
+            });
 
         let mut close_modal = false;
         if let Some(modal) = &self.image_modal {

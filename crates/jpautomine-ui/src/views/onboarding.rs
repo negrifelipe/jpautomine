@@ -53,8 +53,10 @@ impl OnboardingView {
         ui.add(egui::ProgressBar::new((self.step + 1) as f32 / 5.0));
         ui.separator();
 
-        egui::ScrollArea::vertical()
-            .max_height(ui.available_height() - 48.0)
+        egui::ScrollArea::both()
+            .id_salt("onboarding_scroll")
+            .max_height((ui.available_height() - 48.0).max(100.0))
+            .auto_shrink([false, false])
             .show(ui, |ui| match self.step {
                 0 => self.show_step_1_sudachi(ui, state),
                 1 => self.show_step_2_dicts(ui, state),

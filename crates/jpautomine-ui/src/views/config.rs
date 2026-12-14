@@ -40,6 +40,7 @@ pub struct ConfigView {
     custom_regex_text: String,
     custom_regex_synced: bool,
     subtitle_preview_input: String,
+    viewport_width: f32,
     pub rerun_wizard_requested: bool,
 }
 
@@ -61,6 +62,7 @@ impl Default for ConfigView {
             custom_regex_text: String::new(),
             custom_regex_synced: false,
             subtitle_preview_input: "1\n00:00:01,000 --> 00:00:03,000\n（くるみ）《あの頃　ニュースは\n１００年に一度の大不況だとか➨\n\n2\n00:00:03,000 --> 00:00:05,500\n世界的金融危機だとか》[拍手]♪\n".to_string(),
+            viewport_width: 0.0,
             rerun_wizard_requested: false,
         }
     }
@@ -127,6 +129,7 @@ impl ConfigView {
 
     pub fn ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, state: &mut AppState) {
         self.ensure_synced(state);
+        self.viewport_width = ui.available_width();
 
         ui.heading("Settings");
         ui.add_space(4.0);
@@ -151,9 +154,11 @@ impl ConfigView {
         ui.separator();
 
         // Reserve space at the bottom for the sticky Save/Discard bar.
-        let avail_height = (ui.available_height() - 44.0).max(160.0);
-        egui::ScrollArea::vertical()
+        let avail_height = (ui.available_height() - 52.0).max(100.0);
+        egui::ScrollArea::both()
+            .id_salt("config_scroll")
             .max_height(avail_height)
+            .auto_shrink([false, false])
             .show(ui, |ui| match self.sub_tab {
                 ConfigSubTab::AnkiAndMapping => self.show_anki_and_mapping(ui, ctx, state),
                 ConfigSubTab::Subtitles => self.show_subtitles(ui, state),
@@ -167,7 +172,7 @@ impl ConfigView {
         ui.separator();
         let busy = state.busy_label.is_some();
         let busy_hint = "Wait for the current operation to finish.";
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let dirty = state.is_config_dirty() || self.ignored_words_dirty;
             if ui
                 .add_enabled(dirty && !busy, egui::Button::new("Save Settings"))
@@ -454,7 +459,7 @@ impl ConfigView {
             .add(
                 egui::TextEdit::multiline(&mut self.custom_regex_text)
                     .desired_rows(4)
-                    .desired_width(f32::INFINITY),
+                    .desired_width((self.viewport_width - 36.0).clamp(240.0, 760.0)),
             )
             .changed()
         {
@@ -475,7 +480,7 @@ impl ConfigView {
             ui.add(
                 egui::TextEdit::multiline(&mut self.subtitle_preview_input)
                     .desired_rows(5)
-                    .desired_width(f32::INFINITY),
+                    .desired_width((self.viewport_width - 36.0).clamp(240.0, 760.0)),
             );
             ui.add_space(4.0);
             match parse_subtitle_str_with_config(
@@ -755,7 +760,7 @@ impl ConfigView {
         let resp = ui.add(
             egui::TextEdit::multiline(&mut self.ignored_words_text)
                 .desired_rows(8)
-                .desired_width(f32::INFINITY),
+                .desired_width((self.viewport_width - 36.0).clamp(240.0, 760.0)),
         );
         if resp.changed() {
             self.ignored_words_dirty = true;

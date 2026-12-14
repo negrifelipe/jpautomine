@@ -26,7 +26,7 @@ fn main() -> Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1120.0, 740.0])
-            .with_min_inner_size([860.0, 580.0]),
+            .with_min_inner_size([520.0, 400.0]),
         ..Default::default()
     };
 
