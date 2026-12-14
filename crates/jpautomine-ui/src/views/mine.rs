@@ -11,11 +11,40 @@ use jpautomine_core::pipeline::{AnalysisResult, ExportResult};
 use crate::preview_media::open_file_externally;
 use crate::state::AppState;
 
+#[derive(Debug, Clone, Default)]
+pub enum JobStatus {
+    #[default]
+    Pending,
+    Analyzed(usize),
+    Failed(String),
+}
+
 #[derive(Debug, Clone)]
 pub struct QueuedJob {
     pub video_path: Option<PathBuf>,
     pub subtitle_path: Option<PathBuf>,
     pub offset_ms: i64,
+    pub status: JobStatus,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CandidateSortMode {
+    #[default]
+    Appearance,
+    FreqAsc,
+    FreqDesc,
+    WordAsc,
+}
+
+impl CandidateSortMode {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Appearance => "Appearance",
+            Self::FreqAsc => "Freq ↑",
+            Self::FreqDesc => "Freq ↓",
+            Self::WordAsc => "Word A–Z",
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -52,6 +81,9 @@ pub struct MineView {
     pub playing_preview: Option<(usize, u64)>,
     pub loading_image_row: Option<usize>,
     pub image_modal: Option<ImagePreviewModal>,
+    pub search_query: String,
+    pub filter_episode: Option<usize>,
+    pub sort_mode: CandidateSortMode,
 }
 
 impl MineView {
@@ -76,6 +108,7 @@ impl MineView {
                             video_path,
                             subtitle_path,
                             offset_ms: 0,
+                            status: JobStatus::Pending,
                         });
                         added += 1;
                     }
@@ -166,6 +199,9 @@ impl MineView {
         }
         match result {
             Ok(analysis) => {
+                if let Some(job) = self.jobs.get_mut(job_index) {
+                    job.status = JobStatus::Analyzed(analysis.candidates.len());
+                }
                 for card in &analysis.candidates {
                     self.preview_rows.push(PreviewCandidateRow {
                         selected: true,
@@ -177,6 +213,9 @@ impl MineView {
                 self.job_analyses[job_index] = Some(analysis);
             }
             Err(err) => {
+                if let Some(job) = self.jobs.get_mut(job_index) {
+                    job.status = JobStatus::Failed(err.clone());
+                }
                 let name = self.job_display_name(job_index);
                 let msg = format!("Episode {} ({name}): {err}", job_index + 1);
                 self.errors.push(msg.clone());
@@ -195,9 +234,23 @@ impl MineView {
         }
     }
 
-    pub fn handle_batch_preview_done(&mut self, ctx: &egui::Context, state: &mut AppState) {
+    pub fn handle_batch_preview_done(
+        &mut self,
+        ctx: &egui::Context,
+        state: &mut AppState,
+        cancelled: bool,
+    ) {
         state.busy_label = None;
-        if self.pending_export_after_preview {
+        if cancelled {
+            self.pending_export_after_preview = false;
+            state.status_banner = Some((
+                true,
+                format!(
+                    "Preview cancelled ({} candidate(s) found before cancellation).",
+                    self.preview_rows.len()
+                ),
+            ));
+        } else if self.pending_export_after_preview {
             self.pending_export_after_preview = false;
             self.start_export(ctx, state, false);
         } else if self.errors.is_empty() {
@@ -250,12 +303,17 @@ impl MineView {
         }
     }
 
-    pub fn handle_batch_export_done(&mut self, state: &mut AppState) {
+    pub fn handle_batch_export_done(&mut self, state: &mut AppState, cancelled: bool) {
         state.busy_label = None;
         self.media_progress = None;
         self.audio_progress = None;
         if let Some((created, skipped)) = self.export_totals {
-            if self.errors.is_empty() {
+            if cancelled {
+                state.status_banner = Some((
+                    true,
+                    format!("Mining cancelled: {created} note(s) created, {skipped} skipped."),
+                ));
+            } else if self.errors.is_empty() {
                 state.status_banner = Some((
                     false,
                     format!("Mining complete: {created} note(s) created, {skipped} skipped."),
@@ -329,6 +387,9 @@ impl MineView {
         self.warnings.clear();
         self.errors.clear();
         self.export_totals = None;
+        for job in &mut self.jobs {
+            job.status = JobStatus::Pending;
+        }
         let jobs: Vec<_> = self
             .jobs
             .iter()
@@ -537,7 +598,17 @@ impl MineView {
                 });
             });
 
-        if !self.jobs.is_empty() {
+        if self.jobs.is_empty() {
+            ui.add_space(6.0);
+            egui::Frame::group(ui.style())
+                .inner_margin(egui::Margin::symmetric(12, 18))
+                .show(ui, |ui| {
+                    ui.vertical_centered(|ui| {
+                        ui.strong("Drop video files, subtitles, or a season folder here");
+                        ui.weak("Or use Select File(s)... / Select Folder... above to queue episodes.");
+                    });
+                });
+        } else {
             ui.add_space(6.0);
             ui.strong(format!("Queued Episodes ({})", self.jobs.len()));
             egui::ScrollArea::both()
@@ -548,7 +619,7 @@ impl MineView {
                     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                     let mut remove_idx = None;
                     egui::Grid::new("mine_jobs_grid")
-                        .num_columns(5)
+                        .num_columns(6)
                         .spacing([8.0, 4.0])
                         .striped(true)
                         .show(ui, |ui| {
@@ -568,6 +639,24 @@ impl MineView {
                                 ui.label(format!("{}.", idx + 1));
                                 ui.label(v_label);
                                 ui.label(format!("↔ {s_label}"));
+                                match &job.status {
+                                    JobStatus::Pending => {
+                                        ui.weak("Queued");
+                                    }
+                                    JobStatus::Analyzed(n) => {
+                                        ui.colored_label(
+                                            egui::Color32::from_rgb(80, 180, 110),
+                                            format!("✓ {n}"),
+                                        );
+                                    }
+                                    JobStatus::Failed(err) => {
+                                        ui.colored_label(
+                                            egui::Color32::from_rgb(220, 80, 80),
+                                            "✗ Failed",
+                                        )
+                                        .on_hover_text(err);
+                                    }
+                                }
                                 ui.horizontal(|ui| {
                                     let offset_tip = "Manual timing shift for this episode only. Positive (+) delays subtitles; negative (-) makes them earlier. Applied after auto-sync.";
                                     ui.label("Offset (ms):").on_hover_text(offset_tip);
@@ -623,11 +712,14 @@ impl MineView {
                 self.start_preview(ui.ctx(), state);
             }
 
+            let mine_btn = if !busy && !self.jobs.is_empty() {
+                egui::Button::new(egui::RichText::new("Mine to Anki").color(egui::Color32::WHITE))
+                    .fill(egui::Color32::from_rgb(40, 115, 195))
+            } else {
+                egui::Button::new("Mine to Anki")
+            };
             if ui
-                .add_enabled(
-                    !busy && !self.jobs.is_empty(),
-                    egui::Button::new("Mine to Anki"),
-                )
+                .add_enabled(!busy && !self.jobs.is_empty(), mine_btn)
                 .clicked()
             {
                 if self.preview_rows.is_empty() {
@@ -703,27 +795,122 @@ impl MineView {
 
         if !self.preview_rows.is_empty() {
             ui.separator();
+            let q_lower = self.search_query.trim().to_ascii_lowercase();
+            let mut visible_indices: Vec<usize> = self
+                .preview_rows
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| {
+                    if let Some(ep) = self.filter_episode
+                        && r.job_index != ep
+                    {
+                        return false;
+                    }
+                    if q_lower.is_empty() {
+                        return true;
+                    }
+                    r.card.expression.to_ascii_lowercase().contains(&q_lower)
+                        || r.card.reading.to_ascii_lowercase().contains(&q_lower)
+                        || r.card.sentence.to_ascii_lowercase().contains(&q_lower)
+                        || r.episode_name.to_ascii_lowercase().contains(&q_lower)
+                })
+                .map(|(i, _)| i)
+                .collect();
+
+            match self.sort_mode {
+                CandidateSortMode::Appearance => {}
+                CandidateSortMode::FreqAsc => {
+                    visible_indices.sort_by_key(|&i| {
+                        self.preview_rows[i].card.frequency_value.unwrap_or(u32::MAX)
+                    });
+                }
+                CandidateSortMode::FreqDesc => {
+                    visible_indices.sort_by(|&a, &b| {
+                        let fa = self.preview_rows[a].card.frequency_value.unwrap_or(0);
+                        let fb = self.preview_rows[b].card.frequency_value.unwrap_or(0);
+                        fb.cmp(&fa)
+                    });
+                }
+                CandidateSortMode::WordAsc => {
+                    visible_indices.sort_by(|&a, &b| {
+                        self.preview_rows[a]
+                            .card
+                            .expression
+                            .cmp(&self.preview_rows[b].card.expression)
+                    });
+                }
+            }
+
             ui.horizontal_wrapped(|ui| {
                 let selected_count = self.preview_rows.iter().filter(|r| r.selected).count();
                 ui.strong(format!(
                     "Candidate Preview ({selected_count}/{} selected)",
                     self.preview_rows.len()
                 ));
-                if ui.small_button("Select All").clicked() {
-                    for r in &mut self.preview_rows {
-                        r.selected = true;
+                if visible_indices.len() != self.preview_rows.len() {
+                    ui.weak(format!("(showing {})", visible_indices.len()));
+                }
+                if ui.small_button("Select Visible").clicked() {
+                    for &i in &visible_indices {
+                        self.preview_rows[i].selected = true;
                     }
                 }
-                if ui.small_button("Select None").clicked() {
-                    for r in &mut self.preview_rows {
-                        r.selected = false;
+                if ui.small_button("Deselect Visible").clicked() {
+                    for &i in &visible_indices {
+                        self.preview_rows[i].selected = false;
                     }
                 }
             });
 
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Search:");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.search_query)
+                        .desired_width(170.0)
+                        .hint_text("word, reading, sentence..."),
+                );
+                if !self.search_query.is_empty() && ui.small_button("×").clicked() {
+                    self.search_query.clear();
+                }
+
+                if self.jobs.len() > 1 {
+                    ui.label("Episode:");
+                    let ep_label = match self.filter_episode {
+                        None => "All Episodes".to_string(),
+                        Some(idx) => format!("{}. {}", idx + 1, self.job_display_name(idx)),
+                    };
+                    egui::ComboBox::from_id_salt("mine_filter_episode")
+                        .selected_text(ep_label)
+                        .width(180.0)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut self.filter_episode, None, "All Episodes");
+                            for idx in 0..self.jobs.len() {
+                                let label = format!("{}. {}", idx + 1, self.job_display_name(idx));
+                                ui.selectable_value(&mut self.filter_episode, Some(idx), label);
+                            }
+                        });
+                }
+
+                ui.label("Sort:");
+                egui::ComboBox::from_id_salt("mine_sort_mode")
+                    .selected_text(self.sort_mode.label())
+                    .width(120.0)
+                    .show_ui(ui, |ui| {
+                        for mode in [
+                            CandidateSortMode::Appearance,
+                            CandidateSortMode::FreqAsc,
+                            CandidateSortMode::FreqDesc,
+                            CandidateSortMode::WordAsc,
+                        ] {
+                            ui.selectable_value(&mut self.sort_mode, mode, mode.label());
+                        }
+                    });
+            });
+
             let ctx = ui.ctx().clone();
             let table_h = (viewport_h - (ui.cursor().top() - content_top) - 16.0).max(240.0);
-            let table_w = (viewport_w - 16.0).max(860.0);
+            let table_w = (viewport_w - 16.0).max(914.0);
+            let mut ignore_action: Option<(String, String)> = None;
             egui::ScrollArea::horizontal()
                 .id_salt("mine_preview_hscroll")
                 .auto_shrink([false, true])
@@ -747,6 +934,7 @@ impl MineView {
                 .column(Column::remainder().at_least(180.0))
                 .column(Column::initial(94.0).at_least(84.0))
                 .column(Column::initial(94.0).at_least(84.0))
+                .column(Column::exact(54.0))
                 .header(22.0, |mut header| {
                     header.col(|ui| {
                         ui.strong("");
@@ -775,6 +963,9 @@ impl MineView {
                     header.col(|ui| {
                         ui.strong("End");
                     });
+                    header.col(|ui| {
+                        ui.strong("Action");
+                    });
                 })
                 .body(|body| {
                     let jobs = &self.jobs;
@@ -785,8 +976,8 @@ impl MineView {
 
                     let padding_ms = state.config.media.audio_padding_ms;
 
-                    body.rows(22.0, self.preview_rows.len(), |mut row| {
-                        let row_idx = row.index();
+                    body.rows(22.0, visible_indices.len(), |mut row| {
+                        let row_idx = visible_indices[row.index()];
                         let r = &mut self.preview_rows[row_idx];
                         let video_path = jobs.get(r.job_index).and_then(|j| j.video_path.clone());
                         let has_video = video_path.is_some();
@@ -866,8 +1057,9 @@ impl MineView {
                                 .on_hover_text(&r.episode_name);
                         });
                         row.col(|ui| {
+                            let tip = format_card_tooltip(&r.card);
                             ui.add(egui::Label::new(&r.card.expression).truncate())
-                                .on_hover_text(&r.card.expression);
+                                .on_hover_text(tip);
                         });
                         row.col(|ui| {
                             ui.add(egui::Label::new(&r.card.reading).truncate())
@@ -899,6 +1091,16 @@ impl MineView {
                             ui.label(format_ms_full(card_end_ms))
                                 .on_hover_text(&raw_tip);
                         });
+                        row.col(|ui| {
+                            if ui
+                                .add_enabled(!busy, egui::Button::new("Ignore").small())
+                                .on_hover_text("Add word to ignored.txt and remove from preview")
+                                .clicked()
+                            {
+                                ignore_action =
+                                    Some((r.card.expression.clone(), r.card.lemma.clone()));
+                            }
+                        });
                     });
 
                     if let Some((row_idx, maybe_play)) = audio_action {
@@ -917,24 +1119,42 @@ impl MineView {
                     }
                 });
                 });
+            if let Some((expr, lemma)) = ignore_action {
+                let words: Vec<&str> = [expr.as_str(), lemma.as_str()]
+                    .into_iter()
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                match state.append_ignored_words(&words) {
+                    Ok(_) => {
+                        self.preview_rows.retain(|r| {
+                            r.card.expression != expr && (lemma.is_empty() || r.card.lemma != lemma)
+                        });
+                        state.status_banner = Some((false, format!("Added '{expr}' to ignored.txt.")));
+                    }
+                    Err(e) => {
+                        state.status_banner = Some((true, format!("Failed to ignore '{expr}': {e:#}")));
+                    }
+                }
+            }
         }
             });
 
         let mut close_modal = false;
         if let Some(modal) = &self.image_modal {
+            let screen = ui.ctx().content_rect();
+            let max_w = (screen.width() - 96.0).clamp(240.0, 720.0);
+            let max_h = (screen.height() - 180.0).clamp(160.0, 480.0);
             egui::Window::new(format!("Screenshot Preview — {}", modal.word))
+                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
                 .collapsible(false)
                 .resizable(true)
                 .show(ui.ctx(), |ui| {
                     ui.label(format!("Timestamp: {}", modal.timestamp_label));
                     ui.label(&modal.sentence);
                     ui.add_space(6.0);
-                    let max_w = 640.0f32;
-                    let scale = if modal.size[0] > max_w {
-                        max_w / modal.size[0]
-                    } else {
-                        1.0
-                    };
+                    let scale = (max_w / modal.size[0].max(1.0))
+                        .min(max_h / modal.size[1].max(1.0))
+                        .min(1.0);
                     let display_size =
                         egui::vec2(modal.size[0] * scale, modal.size[1] * scale);
                     ui.image((modal.texture.id(), display_size));
@@ -956,6 +1176,32 @@ impl MineView {
             self.image_modal = None;
         }
     }
+}
+
+fn format_card_tooltip(card: &CardData) -> String {
+    use jpautomine_core::dictionary::structured_content::glossary_json_to_plain_items;
+
+    let mut lines = Vec::new();
+    let head = if card.reading.is_empty() {
+        card.expression.clone()
+    } else {
+        format!("{} [{}]", card.expression, card.reading)
+    };
+    lines.push(head);
+    if !card.pitch_accent.is_empty() {
+        lines.push(format!("Pitch: {}", card.pitch_accent));
+    }
+    if !card.frequency_rank.is_empty() {
+        lines.push(format!("Freq: #{}", card.frequency_rank));
+    }
+    for g in card.glossaries.iter().take(3) {
+        let items = glossary_json_to_plain_items(&g.raw_glossary);
+        if !items.is_empty() {
+            let preview: Vec<String> = items.into_iter().take(3).collect();
+            lines.push(format!("[{}] {}", g.dict_name, preview.join("; ")));
+        }
+    }
+    lines.join("\n")
 }
 
 fn card_audio_bounds_ms(start_ms: u64, end_ms: u64, padding_ms: u64) -> (u64, u64) {

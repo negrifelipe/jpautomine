@@ -1,8 +1,10 @@
 use eframe::egui;
 use jpautomine_core::card::dict_kebab_case;
+use jpautomine_core::config::Config;
 use jpautomine_core::dictionary::download::RecommendedDict;
 use jpautomine_core::dictionary::{DictionaryCategory, DictionaryManager, InstalledDictionary};
 
+use crate::preview_media::open_file_externally;
 use crate::state::AppState;
 
 pub struct DictionariesView {
@@ -10,6 +12,8 @@ pub struct DictionariesView {
     pub selected_recommended: [bool; 5],
     pub low_ram_import: bool,
     pub confirm_remove_dir: Option<String>,
+    pub test_lookup_expr: String,
+    pub test_lookup_reading: String,
 }
 
 impl Default for DictionariesView {
@@ -19,6 +23,8 @@ impl Default for DictionariesView {
             selected_recommended: [true, true, true, true, true],
             low_ram_import: false,
             confirm_remove_dir: None,
+            test_lookup_expr: "食べる".to_string(),
+            test_lookup_reading: String::new(),
         }
     }
 }
@@ -61,6 +67,26 @@ impl DictionariesView {
 
             ui.add_enabled(!busy, egui::Checkbox::new(&mut self.low_ram_import, "Low RAM import"))
                 .on_disabled_hover_text(busy_hint);
+
+            if ui
+                .button("Open Folder")
+                .on_hover_text("Open the dictionaries directory")
+                .clicked()
+            {
+                match Config::dicts_dir() {
+                    Ok(dir) => {
+                        let _ = std::fs::create_dir_all(&dir);
+                        if let Err(e) = open_file_externally(&dir) {
+                            state.status_banner =
+                                Some((true, format!("Failed to open folder: {e:#}")));
+                        }
+                    }
+                    Err(e) => {
+                        state.status_banner =
+                            Some((true, format!("Failed to resolve dicts dir: {e:#}")));
+                    }
+                }
+            }
         });
 
         ui.separator();
@@ -101,19 +127,62 @@ impl DictionariesView {
                 DictionaryCategory::Pitch,
                 &pitch_dicts,
             );
+            ui.add_space(10.0);
+
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                ui.strong("Test Dictionary Lookup");
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Word:");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.test_lookup_expr).desired_width(120.0),
+                    );
+                    ui.label("Reading (optional):");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.test_lookup_reading)
+                            .desired_width(110.0),
+                    );
+                    if ui
+                        .add_enabled(
+                            !busy && !self.test_lookup_expr.trim().is_empty(),
+                            egui::Button::new("Lookup"),
+                        )
+                        .clicked()
+                    {
+                        state.spawn_dict_lookup(
+                            ui.ctx(),
+                            self.test_lookup_expr.clone(),
+                            self.test_lookup_reading.clone(),
+                        );
+                    }
+                });
+                if let Some((is_err, msg)) = &state.dict_lookup_result {
+                    let color = if *is_err {
+                        egui::Color32::from_rgb(220, 80, 80)
+                    } else {
+                        egui::Color32::from_rgb(80, 180, 110)
+                    };
+                    ui.colored_label(color, msg);
+                }
+            });
         });
 
         if self.show_recommended_modal {
             egui::Window::new("Download Recommended Yomitan Dictionaries")
+                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
                 .collapsible(false)
                 .resizable(false)
                 .show(ui.ctx(), |ui| {
-                    for (idx, dict) in RecommendedDict::ALL.iter().enumerate() {
-                        ui.checkbox(
-                            &mut self.selected_recommended[idx],
-                            format!("{} — {}", dict.display_name(), dict.description()),
-                        );
-                    }
+                    egui::ScrollArea::vertical()
+                        .id_salt("rec_dicts_modal_scroll")
+                        .max_height(280.0)
+                        .show(ui, |ui| {
+                            for (idx, dict) in RecommendedDict::ALL.iter().enumerate() {
+                                ui.checkbox(
+                                    &mut self.selected_recommended[idx],
+                                    format!("{} — {}", dict.display_name(), dict.description()),
+                                );
+                            }
+                        });
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         if ui
@@ -143,6 +212,7 @@ impl DictionariesView {
 
         if let Some(dir_name) = self.confirm_remove_dir.clone() {
             egui::Window::new("Remove Dictionary?")
+                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
                 .collapsible(false)
                 .resizable(false)
                 .show(ui.ctx(), |ui| {

@@ -6,6 +6,14 @@ use anyhow::{Context, Result};
 use directories::BaseDirs;
 use serde::{Deserialize, Serialize};
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum UiTheme {
+    #[default]
+    Dark,
+    Light,
+}
+
 /// Top-level configuration for `jpautomine`.
 ///
 /// Passed by reference into the core pipeline so `jpautomine-core` never
@@ -23,6 +31,9 @@ pub struct Config {
     /// Whether the first-run GUI onboarding wizard has been completed.
     #[serde(default)]
     pub onboarding_completed: bool,
+    /// Preferred GUI color theme (`dark` or `light`).
+    #[serde(default)]
+    pub theme: UiTheme,
     /// Maps **Anki Note Type field name -> `CardData` key or Yomitan `{marker}` template**.
     pub field_mapping: BTreeMap<String, String>,
 }
@@ -38,6 +49,7 @@ impl Default for Config {
             glossary: GlossaryConfig::default(),
             subtitles: SubtitleFilterConfig::default(),
             onboarding_completed: false,
+            theme: UiTheme::default(),
             field_mapping: default_field_mapping(),
         }
     }

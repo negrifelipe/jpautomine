@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 
 use eframe::egui;
@@ -28,11 +29,7 @@ pub enum AppTab {
     Config,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ThemePreference {
-    Dark,
-    Light,
-}
+pub use jpautomine_core::config::UiTheme as ThemePreference;
 
 #[derive(Debug)]
 pub enum UiMessage {
@@ -68,15 +65,20 @@ pub enum UiMessage {
         job_index: usize,
         result: Result<AnalysisResult, String>,
     },
-    BatchPreviewDone,
+    BatchPreviewDone {
+        cancelled: bool,
+    },
     ExportFinished {
         job_index: usize,
         source_name: String,
         result: Result<ExportResult, String>,
     },
-    BatchExportDone,
+    BatchExportDone {
+        cancelled: bool,
+    },
     BusyLabelUpdate(String),
     AudioTestFinished(Result<String, String>),
+    DictLookupFinished(Result<String, String>),
     PreviewAudioFinished {
         row_index: usize,
         play_id: u64,
@@ -97,7 +99,6 @@ pub struct AppState {
     pub saved_config: Config,
     pub active_tab: AppTab,
     pub show_onboarding: bool,
-    pub theme: ThemePreference,
 
     pub runtime: Arc<tokio::runtime::Runtime>,
     pub tx: mpsc::Sender<UiMessage>,
@@ -122,9 +123,13 @@ pub struct AppState {
 
     // Download / background task state
     pub busy_label: Option<String>,
+    pub cancel_flag: Arc<AtomicBool>,
+    pub can_cancel: bool,
     pub download_progress: Option<(u64, Option<u64>)>,
     pub status_banner: Option<(bool, String)>,
     pub audio_test_result: Option<(bool, String)>,
+    pub dict_lookup_result: Option<(bool, String)>,
+    pub ignored_words_version: u64,
     pub audio_preview: AudioPreviewHandle, // (is_error, message)
 }
 
@@ -144,7 +149,6 @@ impl AppState {
             config,
             active_tab: AppTab::Mine,
             show_onboarding,
-            theme: ThemePreference::Dark,
             runtime,
             tx,
             rx,
@@ -162,9 +166,13 @@ impl AppState {
             freq_dicts: Vec::new(),
             pitch_dicts: Vec::new(),
             busy_label: None,
+            cancel_flag: Arc::new(AtomicBool::new(false)),
+            can_cancel: false,
             download_progress: None,
             status_banner: None,
             audio_test_result: None,
+            dict_lookup_result: None,
+            ignored_words_version: 0,
             audio_preview: AudioPreviewHandle::default(),
         };
         state.refresh_local_status();
@@ -378,6 +386,51 @@ impl AppState {
         });
     }
 
+    pub fn request_cancel(&self) {
+        self.cancel_flag.store(true, Ordering::SeqCst);
+    }
+
+    pub fn append_ignored_words(&mut self, words: &[&str]) -> anyhow::Result<usize> {
+        let path = self.config.ignored_words_path()?;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let existing = if path.exists() {
+            std::fs::read_to_string(&path)?
+        } else {
+            String::new()
+        };
+        let mut set: HashSet<String> = existing
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .map(ToString::to_string)
+            .collect();
+
+        let mut to_append = Vec::new();
+        for w in words {
+            let trimmed = w.trim();
+            if !trimmed.is_empty() && set.insert(trimmed.to_string()) {
+                to_append.push(trimmed.to_string());
+            }
+        }
+        if to_append.is_empty() {
+            return Ok(0);
+        }
+
+        let mut new_content = existing;
+        if !new_content.is_empty() && !new_content.ends_with('\n') {
+            new_content.push('\n');
+        }
+        for w in &to_append {
+            new_content.push_str(w);
+            new_content.push('\n');
+        }
+        std::fs::write(&path, new_content)?;
+        self.ignored_words_version = self.ignored_words_version.wrapping_add(1);
+        Ok(to_append.len())
+    }
+
     pub fn spawn_preview_jobs(
         &mut self,
         ctx: &egui::Context,
@@ -388,6 +441,9 @@ impl AppState {
         let tx = self.tx.clone();
         let ctx = ctx.clone();
         let config = self.config.clone();
+        self.cancel_flag.store(false, Ordering::SeqCst);
+        self.can_cancel = true;
+        let cancel = Arc::clone(&self.cancel_flag);
         self.busy_label = Some("Analyzing subtitles...".into());
 
         self.runtime.spawn(async move {
@@ -402,9 +458,14 @@ impl AppState {
             });
 
             let mut seen_words: HashSet<String> = HashSet::new();
+            let mut cancelled = false;
             for (job_index, (video_path, subtitle_path, sub_offset_ms)) in
                 jobs.into_iter().enumerate()
             {
+                if cancel.load(Ordering::SeqCst) {
+                    cancelled = true;
+                    break;
+                }
                 let req = MineRequest {
                     video_path,
                     subtitle_path,
@@ -432,7 +493,7 @@ impl AppState {
             }
             drop(ev_tx);
             let _ = forwarder.await;
-            let _ = tx.send(UiMessage::BatchPreviewDone);
+            let _ = tx.send(UiMessage::BatchPreviewDone { cancelled });
             ctx.request_repaint();
         });
     }
@@ -451,6 +512,9 @@ impl AppState {
         let tx = self.tx.clone();
         let ctx = ctx.clone();
         let config = self.config.clone();
+        self.cancel_flag.store(false, Ordering::SeqCst);
+        self.can_cancel = true;
+        let cancel = Arc::clone(&self.cancel_flag);
         self.busy_label = Some("Exporting cards to Anki...".into());
 
         self.runtime.spawn(async move {
@@ -464,9 +528,14 @@ impl AppState {
                 }
             });
 
+            let mut cancelled = false;
             for (job_index, (video_path, source_name, source_stem, mut cards)) in
                 jobs.into_iter().enumerate()
             {
+                if cancel.load(Ordering::SeqCst) {
+                    cancelled = true;
+                    break;
+                }
                 let res = export_cards_to_anki(
                     &config,
                     &mut cards,
@@ -487,7 +556,67 @@ impl AppState {
             }
             drop(ev_tx);
             let _ = forwarder.await;
-            let _ = tx.send(UiMessage::BatchExportDone);
+            let _ = tx.send(UiMessage::BatchExportDone { cancelled });
+            ctx.request_repaint();
+        });
+    }
+
+    pub fn spawn_dict_lookup(&mut self, ctx: &egui::Context, expression: String, reading: String) {
+        self.busy_label = Some(format!("Looking up '{expression}'..."));
+        self.dict_lookup_result = None;
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+
+        self.runtime.spawn(async move {
+            let res = tokio::task::spawn_blocking(move || -> anyhow::Result<String> {
+                use jpautomine_core::dictionary::DictionaryLookup;
+                use jpautomine_core::dictionary::structured_content::glossary_json_to_plain_items;
+
+                let mgr = DictionaryManager::open_default()?;
+                let engine = mgr.load_engine()?;
+                let r_opt = (!reading.trim().is_empty()).then_some(reading.trim());
+                let Some(entry) = engine.lookup(expression.trim(), r_opt)? else {
+                    return Ok(format!("No dictionary entry found for '{}'.", expression.trim()));
+                };
+
+                let mut lines = Vec::new();
+                let header = if entry.reading.is_empty() {
+                    entry.expression.clone()
+                } else {
+                    format!("{} [{}]", entry.expression, entry.reading)
+                };
+                lines.push(header);
+                if !entry.pitches.is_empty() {
+                    let pitches: Vec<String> = entry
+                        .pitches
+                        .iter()
+                        .map(|p| format!("[{}] {}", p.position, p.pattern))
+                        .collect();
+                    lines.push(format!("Pitch: {}", pitches.join(", ")));
+                }
+                if !entry.frequencies.is_empty() {
+                    let freqs: Vec<String> = entry
+                        .frequencies
+                        .iter()
+                        .take(4)
+                        .map(|f| format!("{}: {}", f.dict_name, f.display_value))
+                        .collect();
+                    lines.push(format!("Freq: {}", freqs.join(" | ")));
+                }
+                for g in entry.glossaries.iter().take(4) {
+                    let items = glossary_json_to_plain_items(&g.raw_glossary);
+                    if !items.is_empty() {
+                        let preview: Vec<String> = items.into_iter().take(3).collect();
+                        lines.push(format!("[{}] {}", g.dict_name, preview.join("; ")));
+                    }
+                }
+                Ok(lines.join("\n"))
+            })
+            .await
+            .unwrap_or_else(|e| Err(anyhow::anyhow!("Lookup task panicked: {e}")))
+            .map_err(|e| format!("{e:#}"));
+
+            let _ = tx.send(UiMessage::DictLookupFinished(res));
             ctx.request_repaint();
         });
     }

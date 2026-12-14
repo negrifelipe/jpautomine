@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
 
 use eframe::egui;
-use jpautomine_core::card::{CardData, MarkerGroup, available_field_markers};
+use jpautomine_core::card::{
+    CardData, MarkerGroup, available_field_markers, is_valid_field_mapping_value,
+};
 use jpautomine_core::config::GlossaryConfig;
 use jpautomine_core::dictionary::InstalledDictionary;
 
@@ -65,11 +67,17 @@ pub fn show_field_mapping_editor(
                 let val = mapping.entry(field.clone()).or_default();
 
                 ui.label(field);
-                ui.add(
-                    egui::TextEdit::singleline(val)
-                        .desired_width(280.0)
-                        .hint_text("e.g. expression or {cloze-prefix}<b>{cloze-body}</b>"),
-                );
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(val)
+                            .desired_width(280.0)
+                            .hint_text("e.g. expression or {cloze-prefix}<b>{cloze-body}</b>"),
+                    );
+                    if !is_valid_field_mapping_value(val) {
+                        ui.colored_label(egui::Color32::from_rgb(220, 80, 80), "⚠")
+                            .on_hover_text("Invalid template or unknown Yomitan marker.");
+                    }
+                });
 
                 egui::ComboBox::from_id_salt(format!("{id_salt}_combo_{field}"))
                     .selected_text("+ Token")
@@ -78,6 +86,11 @@ pub fn show_field_mapping_editor(
                         ui.horizontal_wrapped(|ui| {
                             ui.label("Filter:");
                             ui.text_edit_singleline(&mut editor_state.token_filter);
+                            if !editor_state.token_filter.is_empty()
+                                && ui.small_button("×").clicked()
+                            {
+                                editor_state.token_filter.clear();
+                            }
                         });
                         ui.separator();
 
@@ -138,6 +151,7 @@ pub fn show_field_mapping_editor(
                         egui::Grid::new(format!("{id_salt}_preview_grid"))
                     .num_columns(2)
                     .spacing([12.0, 4.0])
+                    .max_col_width(480.0)
                     .striped(true)
                     .show(ui, |ui| {
                         for (k, v) in resolved {

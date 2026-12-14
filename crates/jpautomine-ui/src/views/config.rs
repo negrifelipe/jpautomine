@@ -2,13 +2,14 @@ use std::path::PathBuf;
 
 use eframe::egui;
 use jpautomine_core::{
-    config::{AudioFormat, AudioSourceConfig, AudioSourceKind, Config, SubtitleSyncMode},
+    config::{AudioFormat, AudioSourceConfig, AudioSourceKind, Config, SubtitleSyncMode, UiTheme},
     subtitles::{SubtitleFormat, filter::validate_custom_regexes, parse_subtitle_str_with_config},
     tokenizer::download::SudachiDictVariant,
 };
 
 use crate::{
     components::field_mapping::{FieldMappingEditorState, show_field_mapping_editor},
+    preview_media::open_file_externally,
     state::AppState,
 };
 
@@ -29,7 +30,8 @@ pub struct ConfigView {
     field_editor: FieldMappingEditorState,
     ignored_words_text: String,
     ignored_words_loaded: bool,
-    ignored_words_dirty: bool,
+    pub ignored_words_dirty: bool,
+    last_ignored_words_version: u64,
     sudachi_path_text: String,
     sudachi_path_synced: bool,
     new_audio_kind: AudioSourceKind,
@@ -51,6 +53,7 @@ impl Default for ConfigView {
             ignored_words_text: String::new(),
             ignored_words_loaded: false,
             ignored_words_dirty: false,
+            last_ignored_words_version: 0,
             sudachi_path_text: String::new(),
             sudachi_path_synced: false,
             new_audio_kind: AudioSourceKind::CustomJson,
@@ -84,7 +87,10 @@ impl ConfigView {
         if !self.sudachi_path_synced || !self.custom_regex_synced {
             self.sync_from_config(state);
         }
-        if !self.ignored_words_loaded {
+        if !self.ignored_words_loaded
+            || (!self.ignored_words_dirty
+                && self.last_ignored_words_version != state.ignored_words_version)
+        {
             if let Ok(path) = Self::ignored_path(state)
                 && let Ok(text) = std::fs::read_to_string(path)
             {
@@ -92,6 +98,7 @@ impl ConfigView {
             }
             self.ignored_words_loaded = true;
             self.ignored_words_dirty = false;
+            self.last_ignored_words_version = state.ignored_words_version;
         }
     }
 
@@ -100,6 +107,11 @@ impl ConfigView {
             return Ok(p.clone());
         }
         Ok(Config::config_dir()?.join("ignored.txt"))
+    }
+
+    pub fn save_all(&mut self, state: &mut AppState) {
+        state.save_config();
+        self.save_ignored_words(state);
     }
 
     fn save_ignored_words(&mut self, state: &mut AppState) {
@@ -171,8 +183,14 @@ impl ConfigView {
         let busy_hint = "Wait for the current operation to finish.";
         ui.horizontal_wrapped(|ui| {
             let dirty = state.is_config_dirty() || self.ignored_words_dirty;
+            let save_btn = if dirty && !busy {
+                egui::Button::new(egui::RichText::new("Save Settings").color(egui::Color32::WHITE))
+                    .fill(egui::Color32::from_rgb(40, 115, 195))
+            } else {
+                egui::Button::new("Save Settings")
+            };
             if ui
-                .add_enabled(dirty && !busy, egui::Button::new("Save Settings"))
+                .add_enabled(dirty && !busy, save_btn)
                 .on_disabled_hover_text(if busy {
                     busy_hint
                 } else {
@@ -180,8 +198,7 @@ impl ConfigView {
                 })
                 .clicked()
             {
-                state.save_config();
-                self.save_ignored_words(state);
+                self.save_all(state);
             }
             if ui
                 .add_enabled(dirty, egui::Button::new("Discard Changes"))
@@ -732,7 +749,7 @@ impl ConfigView {
         .on_hover_text("Skips target words written only in hiragana or katakana (e.g. filler words, interjections, and onomatopoeia).");
 
         ui.add_space(4.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label("Min sentence length (chars):");
             ui.add(
                 egui::DragValue::new(&mut state.config.filters.min_sentence_chars).range(0..=200),
@@ -744,7 +761,7 @@ impl ConfigView {
         });
 
         ui.add_space(4.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let mut has_max_freq = state.config.filters.max_frequency_rank.is_some();
             if ui
                 .checkbox(&mut has_max_freq, "Max frequency rank:")
@@ -787,7 +804,7 @@ impl ConfigView {
         ui.checkbox(&mut state.config.media.extract_picture, "Extract screenshot");
 
         ui.add_space(4.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label("Audio Format:");
             egui::ComboBox::from_id_salt("cfg_audio_fmt")
                 .selected_text(match state.config.media.audio_format {
@@ -811,7 +828,7 @@ impl ConfigView {
         });
 
         ui.add_space(4.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label("Audio padding (ms):");
             ui.add(
                 egui::DragValue::new(&mut state.config.media.audio_padding_ms)
@@ -823,7 +840,7 @@ impl ConfigView {
         });
 
         ui.add_space(4.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label("Screenshot height (px):");
             ui.add(
                 egui::DragValue::new(&mut state.config.media.screenshot_height)
@@ -843,7 +860,7 @@ impl ConfigView {
         ctx: &egui::Context,
         state: &mut AppState,
     ) {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label("Sudachi Dictionary Path (optional override):");
             if ui.text_edit_singleline(&mut self.sudachi_path_text).changed() {
                 let trimmed = self.sudachi_path_text.trim();
@@ -853,13 +870,22 @@ impl ConfigView {
                     Some(PathBuf::from(trimmed))
                 };
             }
+            if ui.button("Browse...").clicked()
+                && let Some(path) = rfd::FileDialog::new()
+                    .add_filter("Sudachi dictionary", &["dic"])
+                    .pick_file()
+            {
+                self.sudachi_path_text = path.display().to_string();
+                state.config.tokenizer.sudachi_dict_path = Some(path);
+                state.refresh_local_status();
+            }
         });
 
         let busy = state.busy_label.is_some();
         let busy_hint = "Wait for the current operation to finish.";
 
         ui.add_space(4.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label("Download Sudachi V1:");
             if ui
                 .add_enabled(!busy, egui::Button::new("Core (~65 MB)"))
@@ -878,24 +904,37 @@ impl ConfigView {
         });
 
         ui.separator();
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label("Theme:");
-            if ui.button("Dark").clicked() {
-                ctx.set_visuals(egui::Visuals::dark());
-            }
-            if ui.button("Light").clicked() {
-                ctx.set_visuals(egui::Visuals::light());
-            }
+            ui.selectable_value(&mut state.config.theme, UiTheme::Dark, "Dark");
+            ui.selectable_value(&mut state.config.theme, UiTheme::Light, "Light");
         });
 
         ui.add_space(8.0);
-        if ui
-            .add_enabled(!busy, egui::Button::new("Re-run Setup Wizard"))
-            .on_disabled_hover_text(busy_hint)
-            .clicked()
-        {
-            self.rerun_wizard_requested = true;
-        }
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .add_enabled(!busy, egui::Button::new("Re-run Setup Wizard"))
+                .on_disabled_hover_text(busy_hint)
+                .clicked()
+            {
+                self.rerun_wizard_requested = true;
+            }
+            if ui.button("Open Config Folder").clicked() {
+                match Config::config_dir() {
+                    Ok(dir) => {
+                        let _ = std::fs::create_dir_all(&dir);
+                        if let Err(e) = open_file_externally(&dir) {
+                            state.status_banner =
+                                Some((true, format!("Failed to open config folder: {e:#}")));
+                        }
+                    }
+                    Err(e) => {
+                        state.status_banner =
+                            Some((true, format!("Failed to resolve config dir: {e:#}")));
+                    }
+                }
+            }
+        });
     }
 }
 

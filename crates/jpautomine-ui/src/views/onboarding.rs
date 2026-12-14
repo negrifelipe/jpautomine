@@ -48,8 +48,31 @@ impl OnboardingView {
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui, state: &mut AppState) {
+        let busy = state.busy_label.is_some();
         ui.heading("Welcome to jpautomine — First-Time Setup");
-        ui.label(format!("Step {} of 5", self.step + 1));
+        ui.horizontal_wrapped(|ui| {
+            for (idx, label) in [
+                "1. Sudachi",
+                "2. Dictionaries",
+                "3. Anki",
+                "4. Field Mapping",
+                "5. Review",
+            ]
+            .iter()
+            .enumerate()
+            {
+                let selected = self.step == idx;
+                if ui
+                    .add_enabled(!busy, egui::Button::selectable(selected, *label))
+                    .clicked()
+                {
+                    if self.step == 2 {
+                        apply_known_fields_text(&self.known_fields_text, state);
+                    }
+                    self.step = idx;
+                }
+            }
+        });
         ui.add(egui::ProgressBar::new((self.step + 1) as f32 / 5.0));
         ui.separator();
 
@@ -105,16 +128,26 @@ impl OnboardingView {
                         }
                         self.step += 1;
                     }
-                } else if ui
-                    .add_enabled(!busy, egui::Button::new("Save & Start Mining"))
-                    .on_disabled_hover_text(busy_hint)
-                    .clicked()
-                {
-                    apply_known_fields_text(&self.known_fields_text, state);
-                    state.config.onboarding_completed = true;
-                    state.save_config();
-                    state.show_onboarding = false;
-                    state.active_tab = AppTab::Mine;
+                } else {
+                    let finish_btn = if !busy {
+                        egui::Button::new(
+                            egui::RichText::new("Save & Start Mining").color(egui::Color32::WHITE),
+                        )
+                        .fill(egui::Color32::from_rgb(40, 115, 195))
+                    } else {
+                        egui::Button::new("Save & Start Mining")
+                    };
+                    if ui
+                        .add_enabled(!busy, finish_btn)
+                        .on_disabled_hover_text(busy_hint)
+                        .clicked()
+                    {
+                        apply_known_fields_text(&self.known_fields_text, state);
+                        state.config.onboarding_completed = true;
+                        state.save_config();
+                        state.show_onboarding = false;
+                        state.active_tab = AppTab::Mine;
+                    }
                 }
             });
         });
@@ -125,12 +158,23 @@ impl OnboardingView {
         ui.label("jpautomine uses FFmpeg for media extraction and Sudachi for accurate Japanese word segmentation.");
         ui.add_space(8.0);
 
-        let ff_text = if state.ffmpeg_ok && state.ffprobe_ok {
-            "FFmpeg & FFprobe: Detected on PATH"
+        if state.ffmpeg_ok && state.ffprobe_ok {
+            ui.colored_label(
+                egui::Color32::from_rgb(80, 180, 110),
+                "FFmpeg & FFprobe: Detected on PATH",
+            );
         } else {
-            "FFmpeg / FFprobe: Not found on PATH (required for audio/screenshot extraction)"
-        };
-        ui.label(ff_text);
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(
+                    egui::Color32::from_rgb(220, 160, 60),
+                    "FFmpeg / FFprobe: Not found on PATH (required for audio/screenshot extraction)",
+                );
+                ui.hyperlink_to("Download FFmpeg", "https://ffmpeg.org/download.html");
+                if ui.small_button("Re-check").clicked() {
+                    state.refresh_local_status();
+                }
+            });
+        }
 
         if let Some(path) = &state.sudachi_path {
             ui.colored_label(
@@ -145,7 +189,7 @@ impl OnboardingView {
         }
 
         ui.add_space(8.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label("Variant:");
             egui::ComboBox::from_id_salt("onb_sudachi_variant")
                 .selected_text(match self.sudachi_variant {
@@ -212,7 +256,7 @@ impl OnboardingView {
 
         ui.add_space(8.0);
         let busy = state.busy_label.is_some();
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if ui
                 .add_enabled(!busy, egui::Button::new("Download & Import Selected"))
                 .clicked()
@@ -267,7 +311,7 @@ impl OnboardingView {
         ui.label("Make sure Anki Desktop is running with the AnkiConnect add-on (code 2055492159).");
         ui.add_space(6.0);
 
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label("AnkiConnect URL:");
             ui.text_edit_singleline(&mut state.config.anki.url);
             if ui.button("Connect & Refresh Decks").clicked() {
@@ -328,13 +372,13 @@ impl OnboardingView {
             "Exclude New (unstudied) cards (-is:new) from known vocabulary",
         );
 
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label("Known word fields (comma-separated):");
             ui.text_edit_singleline(&mut self.known_fields_text);
         });
 
         ui.add_space(6.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label("Target Mining Deck:");
             if state.decks.is_empty() {
                 ui.text_edit_singleline(&mut state.config.anki.target_deck);
@@ -354,7 +398,7 @@ impl OnboardingView {
             }
         });
 
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label("Anki Note Type:");
             if state.models.is_empty() {
                 ui.text_edit_singleline(&mut state.config.anki.note_type);
@@ -404,6 +448,13 @@ impl OnboardingView {
         ui.label("Your configuration is ready. You can adjust any setting later from the Settings tab.");
         ui.add_space(8.0);
 
+        let mapped_count = state
+            .config
+            .field_mapping
+            .values()
+            .filter(|v| !v.trim().is_empty())
+            .count();
+
         egui::Grid::new("onb_summary_grid")
             .num_columns(2)
             .spacing([16.0, 6.0])
@@ -445,16 +496,38 @@ impl OnboardingView {
                 ui.label(&state.config.anki.note_type);
                 ui.end_row();
 
-                let mapped_count = state
-                    .config
-                    .field_mapping
-                    .values()
-                    .filter(|v| !v.trim().is_empty())
-                    .count();
                 ui.strong("Mapped fields:");
                 ui.label(format!("{mapped_count} field(s)"));
                 ui.end_row();
             });
+
+        let mut warnings = Vec::new();
+        if state.sudachi_path.is_none() {
+            warnings.push("Sudachi dictionary is not configured (required for tokenization).");
+        }
+        if !(state.ffmpeg_ok && state.ffprobe_ok) {
+            warnings.push("FFmpeg / FFprobe not found on PATH (media extraction will fail).");
+        }
+        if state.anki_connected != Some(true) {
+            warnings.push("AnkiConnect is offline (start Anki Desktop before mining).");
+        }
+        if mapped_count == 0 {
+            warnings.push("No Anki fields are mapped in Step 4.");
+        }
+        if !warnings.is_empty() {
+            ui.add_space(10.0);
+            egui::Frame::group(ui.style())
+                .stroke(egui::Stroke::new(1.2, egui::Color32::from_rgb(220, 160, 60)))
+                .show(ui, |ui| {
+                    ui.colored_label(
+                        egui::Color32::from_rgb(220, 160, 60),
+                        egui::RichText::new("Setup Warnings").strong(),
+                    );
+                    for w in warnings {
+                        ui.colored_label(egui::Color32::from_rgb(220, 160, 60), format!("• {w}"));
+                    }
+                });
+        }
     }
 }
 

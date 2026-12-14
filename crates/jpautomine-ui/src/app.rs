@@ -122,8 +122,10 @@ impl JpAutoMineApp {
                 UiMessage::PreviewFinished { job_index, result } => {
                     self.mine.handle_preview_finished(job_index, result, &mut self.state);
                 }
-                UiMessage::BatchPreviewDone => {
-                    self.mine.handle_batch_preview_done(ctx, &mut self.state);
+                UiMessage::BatchPreviewDone { cancelled } => {
+                    self.state.can_cancel = false;
+                    self.mine
+                        .handle_batch_preview_done(ctx, &mut self.state, cancelled);
                 }
                 UiMessage::ExportFinished {
                     job_index,
@@ -133,8 +135,10 @@ impl JpAutoMineApp {
                     self.mine
                         .handle_export_finished(job_index, source_name, result, &mut self.state);
                 }
-                UiMessage::BatchExportDone => {
-                    self.mine.handle_batch_export_done(&mut self.state);
+                UiMessage::BatchExportDone { cancelled } => {
+                    self.state.can_cancel = false;
+                    self.mine
+                        .handle_batch_export_done(&mut self.state, cancelled);
                 }
                 UiMessage::BusyLabelUpdate(label) => {
                     if self.state.busy_label.is_some() {
@@ -144,6 +148,13 @@ impl JpAutoMineApp {
                 UiMessage::AudioTestFinished(res) => {
                     self.state.busy_label = None;
                     self.state.audio_test_result = Some(match res {
+                        Ok(msg) => (false, msg),
+                        Err(err) => (true, err),
+                    });
+                }
+                UiMessage::DictLookupFinished(res) => {
+                    self.state.busy_label = None;
+                    self.state.dict_lookup_result = Some(match res {
                         Ok(msg) => (false, msg),
                         Err(err) => (true, err),
                     });
@@ -192,9 +203,33 @@ impl eframe::App for JpAutoMineApp {
         }
         self.process_messages(ui.ctx());
 
-        match self.state.theme {
+        match self.state.config.theme {
             ThemePreference::Dark => ui.ctx().set_visuals(egui::Visuals::dark()),
             ThemePreference::Light => ui.ctx().set_visuals(egui::Visuals::light()),
+        }
+
+        // Global keyboard shortcuts
+        if ui.ctx().input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.mine.image_modal = None;
+            self.dictionaries.show_recommended_modal = false;
+            self.dictionaries.confirm_remove_dir = None;
+        }
+        if self.state.active_tab == AppTab::Config
+            && self.state.busy_label.is_none()
+            && (self.state.is_config_dirty() || self.config.ignored_words_dirty)
+            && ui
+                .ctx()
+                .input(|i| i.modifiers.command && i.key_pressed(egui::Key::S))
+        {
+            self.config.save_all(&mut self.state);
+        }
+        if self.state.active_tab == AppTab::Mine
+            && !ui.ctx().egui_wants_keyboard_input()
+            && self.mine.playing_preview.is_some()
+            && ui.ctx().input(|i| i.key_pressed(egui::Key::Space))
+        {
+            self.state.stop_preview_audio();
+            self.mine.playing_preview = None;
         }
 
         if self.state.show_onboarding {
@@ -203,6 +238,9 @@ impl eframe::App for JpAutoMineApp {
             });
             return;
         }
+
+        let settings_dirty = self.state.is_config_dirty() || self.config.ignored_words_dirty;
+        let settings_label = if settings_dirty { "Settings •" } else { "Settings" };
 
         let compact_nav = ui.available_width() < 700.0;
         if compact_nav {
@@ -213,7 +251,7 @@ impl eframe::App for JpAutoMineApp {
                     for (tab, label) in [
                         (AppTab::Mine, "Mine"),
                         (AppTab::Dictionaries, "Dictionaries"),
-                        (AppTab::Config, "Settings"),
+                        (AppTab::Config, settings_label),
                     ] {
                         let selected = self.state.active_tab == tab;
                         if ui.selectable_label(selected, label).clicked() {
@@ -221,15 +259,17 @@ impl eframe::App for JpAutoMineApp {
                         }
                     }
                     ui.separator();
-                    let theme_label = match self.state.theme {
+                    let theme_label = match self.state.config.theme {
                         ThemePreference::Dark => "Theme: Dark",
                         ThemePreference::Light => "Theme: Light",
                     };
                     if ui.small_button(theme_label).clicked() {
-                        self.state.theme = match self.state.theme {
+                        self.state.config.theme = match self.state.config.theme {
                             ThemePreference::Dark => ThemePreference::Light,
                             ThemePreference::Light => ThemePreference::Dark,
                         };
+                        self.state.saved_config.theme = self.state.config.theme;
+                        let _ = self.state.config.save_default();
                     }
                     if ui
                         .add_enabled(
@@ -241,18 +281,47 @@ impl eframe::App for JpAutoMineApp {
                     {
                         self.state.show_onboarding = true;
                     }
-                    let anki_text = match self.state.anki_connected {
-                        Some(true) => "Anki: Connected",
-                        Some(false) => "Anki: Offline",
-                        None => "Anki: ...",
-                    };
-                    ui.small(anki_text);
+                    match self.state.anki_connected {
+                        Some(true) => {
+                            ui.colored_label(
+                                egui::Color32::from_rgb(80, 180, 110),
+                                egui::RichText::new("Anki: Connected").small(),
+                            );
+                        }
+                        Some(false) => {
+                            if ui
+                                .small_button(
+                                    egui::RichText::new("Anki: Offline (Retry)")
+                                        .color(egui::Color32::from_rgb(220, 80, 80)),
+                                )
+                                .on_hover_text("Click to reconnect to AnkiConnect")
+                                .clicked()
+                            {
+                                self.state.spawn_anki_refresh(ui.ctx());
+                            }
+                        }
+                        None => {
+                            ui.small("Anki: ...");
+                        }
+                    }
                     let sudachi_text = if self.state.sudachi_path.is_some() {
                         "Sudachi: Ready"
                     } else {
                         "Sudachi: Missing"
                     };
                     ui.small(sudachi_text);
+                    if self.state.ffmpeg_ok && self.state.ffprobe_ok {
+                        ui.small("FFmpeg: Ready");
+                    } else if ui
+                        .small_button(
+                            egui::RichText::new("FFmpeg: Missing")
+                                .color(egui::Color32::from_rgb(220, 160, 60)),
+                        )
+                        .on_hover_text("Click to re-check FFmpeg on PATH")
+                        .clicked()
+                    {
+                        self.state.refresh_local_status();
+                    }
                 });
             });
         } else {
@@ -274,7 +343,7 @@ impl eframe::App for JpAutoMineApp {
                             for (tab, label) in [
                                 (AppTab::Mine, "Mine"),
                                 (AppTab::Dictionaries, "Dictionaries"),
-                                (AppTab::Config, "Settings"),
+                                (AppTab::Config, settings_label),
                             ] {
                                 let selected = self.state.active_tab == tab;
                                 if ui
@@ -290,28 +359,59 @@ impl eframe::App for JpAutoMineApp {
 
                             ui.add_space(12.0);
                             ui.separator();
-                            let anki_text = match self.state.anki_connected {
-                                Some(true) => "AnkiConnect: Connected",
-                                Some(false) => "AnkiConnect: Offline",
-                                None => "AnkiConnect: Checking...",
-                            };
-                            ui.label(anki_text);
+                            match self.state.anki_connected {
+                                Some(true) => {
+                                    ui.colored_label(
+                                        egui::Color32::from_rgb(80, 180, 110),
+                                        "AnkiConnect: Connected",
+                                    );
+                                }
+                                Some(false) => {
+                                    if ui
+                                        .button(
+                                            egui::RichText::new("AnkiConnect: Offline (Retry)")
+                                                .color(egui::Color32::from_rgb(220, 80, 80)),
+                                        )
+                                        .on_hover_text("Click to reconnect to AnkiConnect")
+                                        .clicked()
+                                    {
+                                        self.state.spawn_anki_refresh(ui.ctx());
+                                    }
+                                }
+                                None => {
+                                    ui.label("AnkiConnect: Checking...");
+                                }
+                            }
                             let sudachi_text = if self.state.sudachi_path.is_some() {
                                 "Sudachi: Ready"
                             } else {
                                 "Sudachi: Missing"
                             };
                             ui.label(sudachi_text);
+                            if self.state.ffmpeg_ok && self.state.ffprobe_ok {
+                                ui.label("FFmpeg: Ready");
+                            } else if ui
+                                .button(
+                                    egui::RichText::new("FFmpeg: Missing (Re-check)")
+                                        .color(egui::Color32::from_rgb(220, 160, 60)),
+                                )
+                                .on_hover_text("Click to re-check FFmpeg on PATH")
+                                .clicked()
+                            {
+                                self.state.refresh_local_status();
+                            }
                             ui.add_space(4.0);
-                            let theme_label = match self.state.theme {
+                            let theme_label = match self.state.config.theme {
                                 ThemePreference::Dark => "Theme: Dark",
                                 ThemePreference::Light => "Theme: Light",
                             };
                             if ui.button(theme_label).clicked() {
-                                self.state.theme = match self.state.theme {
+                                self.state.config.theme = match self.state.config.theme {
                                     ThemePreference::Dark => ThemePreference::Light,
                                     ThemePreference::Light => ThemePreference::Dark,
                                 };
+                                self.state.saved_config.theme = self.state.config.theme;
+                                let _ = self.state.config.save_default();
                             }
                             if ui
                                 .add_enabled(
@@ -335,6 +435,26 @@ impl eframe::App for JpAutoMineApp {
                         ui.horizontal(|ui| {
                             ui.spinner();
                             ui.strong(&label);
+                            if self.state.can_cancel {
+                                let cancelling = self
+                                    .state
+                                    .cancel_flag
+                                    .load(std::sync::atomic::Ordering::SeqCst);
+                                if ui
+                                    .add_enabled(
+                                        !cancelling,
+                                        egui::Button::new(if cancelling {
+                                            "Cancelling..."
+                                        } else {
+                                            "Cancel"
+                                        })
+                                        .small(),
+                                    )
+                                    .clicked()
+                                {
+                                    self.state.request_cancel();
+                                }
+                            }
                         });
                         if let Some((dl, Some(total))) = self.state.download_progress
                             && total > 0
@@ -367,14 +487,25 @@ impl eframe::App for JpAutoMineApp {
                     });
                 ui.add_space(6.0);
             }
+            let mut dismiss_banner = false;
             if let Some((is_err, msg)) = &self.state.status_banner {
                 let color = if *is_err {
                     egui::Color32::from_rgb(220, 80, 80)
                 } else {
                     egui::Color32::from_rgb(80, 180, 110)
                 };
-                ui.add(egui::Label::new(egui::RichText::new(msg).color(color)).wrap());
+                ui.horizontal(|ui| {
+                    ui.add(egui::Label::new(egui::RichText::new(msg).color(color)).wrap());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.small_button("×").on_hover_text("Dismiss").clicked() {
+                            dismiss_banner = true;
+                        }
+                    });
+                });
                 ui.separator();
+            }
+            if dismiss_banner {
+                self.state.status_banner = None;
             }
             match self.state.active_tab {
                 AppTab::Mine => self.mine.show(ui, &mut self.state),
