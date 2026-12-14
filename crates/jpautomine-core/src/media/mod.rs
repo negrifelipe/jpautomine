@@ -148,6 +148,7 @@ pub fn select_best_japanese_audio_track(tracks: &[AudioTrackInfo]) -> Option<usi
 pub async fn probe_audio_tracks(video_path: &Path) -> Result<Vec<AudioTrackInfo>> {
     let mut cmd = Command::new("ffprobe");
     apply_no_window(&mut cmd);
+    cmd.stdin(std::process::Stdio::null());
     cmd.args([
         "-v",
         "error",
@@ -353,7 +354,7 @@ pub async fn extract_media_batch(
     Ok(outputs)
 }
 
-fn apply_no_window(cmd: &mut Command) {
+pub fn apply_no_window(cmd: &mut Command) {
     #[cfg(windows)]
     {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -365,9 +366,22 @@ fn apply_no_window(cmd: &mut Command) {
     }
 }
 
+pub fn apply_no_window_std(cmd: &mut std::process::Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = cmd;
+    }
+}
+
 async fn run_ffmpeg(args: &[String]) -> Result<()> {
     let mut cmd = Command::new("ffmpeg");
-    cmd.args(args);
+    cmd.args(args).stdin(std::process::Stdio::null());
     apply_no_window(&mut cmd);
     let output = cmd
         .output()

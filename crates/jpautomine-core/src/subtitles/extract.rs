@@ -187,11 +187,14 @@ pub async fn extract_reference_subtitles(
     let out_path = temp_dir.path().join(format!("ref.{ffmpeg_fmt}"));
     let map_arg = format!("0:{}", track.stream_index);
 
-    let output = Command::new("ffmpeg")
-        .args(["-y", "-v", "error", "-i"])
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args(["-y", "-v", "error", "-i"])
         .arg(video_path)
         .args(["-map", &map_arg, "-f", ffmpeg_fmt])
         .arg(&out_path)
+        .stdin(std::process::Stdio::null());
+    crate::media::apply_no_window(&mut cmd);
+    let output = cmd
         .output()
         .await
         .context("failed to execute ffmpeg for reference subtitle extraction")?;
@@ -210,17 +213,20 @@ pub async fn extract_reference_subtitles(
 
 /// Probes embedded subtitle streams in `video_path` using `ffprobe`.
 pub async fn probe_subtitle_tracks(video_path: &Path) -> Result<Vec<SubtitleTrackInfo>> {
-    let output = Command::new("ffprobe")
-        .args([
-            "-v",
-            "quiet",
-            "-print_format",
-            "json",
-            "-show_streams",
-            "-select_streams",
-            "s",
-        ])
-        .arg(video_path)
+    let mut cmd = Command::new("ffprobe");
+    cmd.args([
+        "-v",
+        "quiet",
+        "-print_format",
+        "json",
+        "-show_streams",
+        "-select_streams",
+        "s",
+    ])
+    .arg(video_path)
+    .stdin(std::process::Stdio::null());
+    crate::media::apply_no_window(&mut cmd);
+    let output = cmd
         .output()
         .await
         .context("failed to execute ffprobe (is ffmpeg/ffprobe installed on PATH?)")?;
@@ -256,11 +262,14 @@ pub async fn extract_embedded_subtitles_with_config(
     let out_path = temp_dir.path().join(format!("extracted.{ffmpeg_fmt}"));
     let map_arg = format!("0:{}", track.stream_index);
 
-    let output = Command::new("ffmpeg")
-        .args(["-y", "-v", "error", "-i"])
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args(["-y", "-v", "error", "-i"])
         .arg(video_path)
         .args(["-map", &map_arg, "-f", ffmpeg_fmt])
         .arg(&out_path)
+        .stdin(std::process::Stdio::null());
+    crate::media::apply_no_window(&mut cmd);
+    let output = cmd
         .output()
         .await
         .context("failed to execute ffmpeg for subtitle extraction")?;

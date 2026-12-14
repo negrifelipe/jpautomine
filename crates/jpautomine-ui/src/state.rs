@@ -153,8 +153,8 @@ impl AppState {
             model_fields: Vec::new(),
             loaded_fields_for_model: String::new(),
             sudachi_path: None,
-            ffmpeg_ok: command_exists("ffmpeg"),
-            ffprobe_ok: command_exists("ffprobe"),
+            ffmpeg_ok: false,
+            ffprobe_ok: false,
             dicts: Vec::new(),
             term_dicts: Vec::new(),
             freq_dicts: Vec::new(),
@@ -659,9 +659,8 @@ impl AppState {
 }
 
 fn command_exists(cmd: &str) -> bool {
-    Command::new(cmd)
-        .arg("-version")
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
+    let mut c = Command::new(cmd);
+    c.arg("-version").stdin(std::process::Stdio::null());
+    jpautomine_core::media::apply_no_window_std(&mut c);
+    c.output().map(|o| o.status.success()).unwrap_or(false)
 }

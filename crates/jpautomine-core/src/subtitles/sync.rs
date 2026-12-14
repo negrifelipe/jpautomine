@@ -199,11 +199,8 @@ pub fn detect_speech_spans_pcm_s16le(samples: &[i16], sample_rate: u32) -> Vec<(
 pub async fn extract_audio_vad_spans(video_path: &Path) -> Result<Vec<(u64, u64)>> {
     let jp_audio_stream = crate::media::resolve_japanese_audio_stream(video_path).await;
     let mut cmd = Command::new("ffmpeg");
-    #[cfg(windows)]
-    {
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
+    crate::media::apply_no_window(&mut cmd);
+    cmd.stdin(std::process::Stdio::null());
     cmd.args(["-v", "error", "-i"]).arg(video_path);
     if let Some(idx) = jp_audio_stream {
         cmd.args(["-map", &format!("0:{idx}")]);

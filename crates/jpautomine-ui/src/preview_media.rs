@@ -3,18 +3,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-#[cfg(windows)]
-use std::os::windows::process::CommandExt;
-
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
-fn apply_no_window(cmd: &mut Command) {
-    #[cfg(windows)]
-    cmd.creation_flags(CREATE_NO_WINDOW);
-    #[cfg(not(windows))]
-    let _ = cmd;
-}
+use jpautomine_core::media::apply_no_window_std;
 
 #[derive(Clone, Default)]
 pub struct AudioPreviewHandle {
@@ -73,7 +62,7 @@ pub fn spawn_ffplay_file(audio_path: &Path) -> std::io::Result<Child> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    apply_no_window(&mut cmd);
+    apply_no_window_std(&mut cmd);
     cmd.spawn()
 }
 
@@ -87,7 +76,7 @@ pub fn spawn_os_wav_player(wav_path: &Path) -> std::io::Result<Child> {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        apply_no_window(&mut cmd);
+        apply_no_window_std(&mut cmd);
         cmd.spawn()
     }
     #[cfg(target_os = "macos")]
@@ -122,8 +111,12 @@ pub fn open_file_externally(path: &Path) -> anyhow::Result<()> {
     #[cfg(windows)]
     {
         let mut cmd = Command::new("cmd");
-        cmd.args(["/C", "start", ""]).arg(path);
-        apply_no_window(&mut cmd);
+        cmd.args(["/C", "start", ""])
+            .arg(path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        apply_no_window_std(&mut cmd);
         cmd.spawn()?;
     }
     #[cfg(target_os = "macos")]
