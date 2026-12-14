@@ -67,6 +67,27 @@ pub fn select_candidates(
     ignored_words: &HashSet<String>,
     filters: &FilterConfig,
 ) -> Result<Vec<MiningCandidate>> {
+    select_candidates_with_seen(
+        lines,
+        tokenizer,
+        known_words,
+        ignored_words,
+        &HashSet::new(),
+        filters,
+    )
+}
+
+/// Like [`select_candidates`], but also skips lemmas present in `previously_seen`
+/// (e.g. words already selected in earlier episodes of a batch) while still
+/// counting them as unknown for the `i+1` check.
+pub fn select_candidates_with_seen(
+    lines: &[SubtitleLine],
+    tokenizer: &dyn Tokenizer,
+    known_words: &HashSet<String>,
+    ignored_words: &HashSet<String>,
+    previously_seen: &HashSet<String>,
+    filters: &FilterConfig,
+) -> Result<Vec<MiningCandidate>> {
     let mut seen_lemmas: HashSet<String> = HashSet::new();
     let mut candidates = Vec::new();
 
@@ -103,7 +124,7 @@ pub fn select_candidates(
         }
 
         for lemma in ordered_lemmas {
-            if seen_lemmas.contains(&lemma) {
+            if seen_lemmas.contains(&lemma) || previously_seen.contains(&lemma) {
                 continue;
             }
             if let Some(target_token) = unique_unknowns.remove(&lemma) {
@@ -262,5 +283,36 @@ mod tests {
         filters.skip_kana_only = false;
         let unfiltered = select_candidates(&lines, &tokenizer, &known, &ignored, &filters).unwrap();
         assert_eq!(unfiltered.len(), 5);
+    }
+
+    #[test]
+    fn select_candidates_with_seen_skips_words_from_earlier_episodes() {
+        let mut map = HashMap::new();
+        map.insert("本を読む".into(), vec![tok("本", "本", "名詞")]);
+        map.insert(
+            "本と猫".into(),
+            vec![tok("本", "本", "名詞"), tok("猫", "猫", "名詞")],
+        );
+        map.insert("犬が走る".into(), vec![tok("犬", "犬", "名詞")]);
+        let tokenizer = MockTokenizer { map };
+
+        let known = HashSet::new();
+        let ignored = HashSet::new();
+        let previously_seen = HashSet::from(["本".to_string()]);
+        let filters = FilterConfig::default();
+
+        let lines = vec![line(0, "本を読む"), line(1, "本と猫"), line(2, "犬が走る")];
+        let cands = select_candidates_with_seen(
+            &lines,
+            &tokenizer,
+            &known,
+            &ignored,
+            &previously_seen,
+            &filters,
+        )
+        .unwrap();
+
+        let lemmas: Vec<&str> = cands.iter().map(|c| c.target_token.lemma.as_str()).collect();
+        assert_eq!(lemmas, vec!["犬"]);
     }
 }

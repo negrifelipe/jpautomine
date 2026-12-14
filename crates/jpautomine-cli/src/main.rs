@@ -398,6 +398,7 @@ async fn main() -> Result<()> {
                 }
             }
             let mut failures = 0usize;
+            let mut seen_words: std::collections::HashSet<String> = std::collections::HashSet::new();
 
             for (idx, (video_path, subtitle_path)) in jobs.into_iter().enumerate() {
                 if total_jobs > 1 {
@@ -421,12 +422,17 @@ async fn main() -> Result<()> {
                     sub_offset_ms: sub_offset,
                     sync_mode_override,
                     ref_sub_path: ref_sub.clone(),
+                    previously_seen_words: seen_words.clone(),
                 };
                 let res = run_mining_pipeline(&config, &req, Some(tx)).await;
                 let _ = listener.await;
 
                 match res {
                     Ok(summary) => {
+                        jpautomine_core::pipeline::record_seen_words(
+                            &mut seen_words,
+                            &summary.candidates,
+                        );
                         if dry_run {
                             println!("\n{}", ui::render_dry_run_table(&summary.candidates));
                         }

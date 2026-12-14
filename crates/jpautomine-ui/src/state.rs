@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::{Arc, mpsc};
@@ -399,6 +400,7 @@ impl AppState {
                 }
             });
 
+            let mut seen_words: HashSet<String> = HashSet::new();
             for (job_index, (video_path, subtitle_path, sub_offset_ms)) in
                 jobs.into_iter().enumerate()
             {
@@ -410,10 +412,17 @@ impl AppState {
                     sub_offset_ms,
                     sync_mode_override,
                     ref_sub_path: None,
+                    previously_seen_words: seen_words.clone(),
                 };
                 let res = analyze_mining_candidates(&config, &req, Some(ev_tx.clone()))
                     .await
                     .map_err(|e| format!("{e:#}"));
+                if let Ok(ref analysis) = res {
+                    jpautomine_core::pipeline::record_seen_words(
+                        &mut seen_words,
+                        &analysis.candidates,
+                    );
+                }
                 let _ = tx.send(UiMessage::PreviewFinished {
                     job_index,
                     result: res,

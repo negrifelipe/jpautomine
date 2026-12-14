@@ -11,7 +11,7 @@ use crate::config::{Config, SubtitleSyncMode};
 use crate::dictionary::frequency::{extract_frequency_rank, passes_frequency_threshold};
 use crate::dictionary::{DictionaryLookup, DictionaryManager};
 use crate::events::{EventEmitter, MiningEvent};
-use crate::filter::{load_ignored_words, select_candidates};
+use crate::filter::{load_ignored_words, select_candidates_with_seen};
 use crate::media::{MediaJob, extract_media_batch, sanitize_filename_stem};
 use crate::subtitles::extract::extract_embedded_subtitles_with_config;
 use crate::subtitles::parse_subtitle_file_with_config;
@@ -27,6 +27,20 @@ pub struct MineRequest {
     pub sub_offset_ms: i64,
     pub sync_mode_override: Option<SubtitleSyncMode>,
     pub ref_sub_path: Option<PathBuf>,
+    pub previously_seen_words: HashSet<String>,
+}
+
+/// Records each candidate card's `lemma` and `expression` into `seen` so
+/// subsequent episodes in a batch skip words already mined or previewed.
+pub fn record_seen_words(seen: &mut HashSet<String>, cards: &[CardData]) {
+    for card in cards {
+        if !card.lemma.is_empty() {
+            seen.insert(card.lemma.clone());
+        }
+        if !card.expression.is_empty() {
+            seen.insert(card.expression.clone());
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -268,11 +282,12 @@ pub async fn analyze_mining_candidates_with_deps(
     let ignored_path = config.ignored_words_path()?;
     let ignored_words = load_ignored_words(&ignored_path)?;
 
-    let candidates = select_candidates(
+    let candidates = select_candidates_with_seen(
         &lines,
         tokenizer,
         &known_words,
         &ignored_words,
+        &req.previously_seen_words,
         &config.filters,
     )?;
 
@@ -283,6 +298,7 @@ pub async fn analyze_mining_candidates_with_deps(
     }
 
     let mut cards = Vec::new();
+    let mut seen_expressions_in_episode: HashSet<String> = HashSet::new();
     for cand in &candidates {
         let entry = dict.lookup(
             &cand.target_token.lemma,
@@ -300,12 +316,14 @@ pub async fn analyze_mining_candidates_with_deps(
             continue;
         }
 
-        cards.push(CardData::from_lookup(
-            cand,
-            entry.as_ref(),
-            freq_rank,
-            &source_name,
-        ));
+        let card = CardData::from_lookup(cand, entry.as_ref(), freq_rank, &source_name);
+        if req.previously_seen_words.contains(&card.expression)
+            || seen_expressions_in_episode.contains(&card.expression)
+        {
+            continue;
+        }
+        seen_expressions_in_episode.insert(card.expression.clone());
+        cards.push(card);
     }
 
     emitter
@@ -553,6 +571,7 @@ mod tests {
             sub_offset_ms: 0,
             sync_mode_override: None,
             ref_sub_path: None,
+            previously_seen_words: HashSet::new(),
         };
 
         let summary = run_mining_pipeline_with_deps(
@@ -600,6 +619,7 @@ mod tests {
             sub_offset_ms: 0,
             sync_mode_override: None,
             ref_sub_path: None,
+            previously_seen_words: HashSet::new(),
         };
 
         let summary = run_mining_pipeline_with_deps(
@@ -615,5 +635,107 @@ mod tests {
 
         assert_eq!(summary.notes_created, 1);
         assert_eq!(summary.notes_skipped, 0);
+    }
+
+    #[tokio::test]
+    async fn batch_analysis_deduplicates_words_across_episodes_keeping_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let ep1_path = dir.path().join("ep01.srt");
+        let ep2_path = dir.path().join("ep02.srt");
+        std::fs::write(&ep1_path, "1\n00:00:01,000 --> 00:00:03,000\n猫がいる。\n").unwrap();
+        std::fs::write(
+            &ep2_path,
+            "1\n00:00:01,000 --> 00:00:03,000\n猫がいる。\n\n2\n00:00:04,000 --> 00:00:06,000\n犬が走る。\n",
+        )
+        .unwrap();
+
+        struct TwoWordTokenizer;
+        impl Tokenizer for TwoWordTokenizer {
+            fn tokenize(&self, text: &str) -> Result<Vec<Token>> {
+                if text.contains('猫') {
+                    Ok(vec![Token {
+                        surface: "猫".into(),
+                        lemma: "猫".into(),
+                        normalized_form: "猫".into(),
+                        reading_katakana: "ネコ".into(),
+                        reading_hiragana: "ねこ".into(),
+                        pos: vec!["名詞".into(), "普通名詞".into()],
+                        byte_start: 0,
+                        byte_end: "猫".len(),
+                        char_start: 0,
+                        char_end: 1,
+                    }])
+                } else if text.contains('犬') {
+                    Ok(vec![Token {
+                        surface: "犬".into(),
+                        lemma: "犬".into(),
+                        normalized_form: "犬".into(),
+                        reading_katakana: "イヌ".into(),
+                        reading_hiragana: "いぬ".into(),
+                        pos: vec!["名詞".into(), "普通名詞".into()],
+                        byte_start: 0,
+                        byte_end: "犬".len(),
+                        char_start: 0,
+                        char_end: 1,
+                    }])
+                } else {
+                    Ok(vec![])
+                }
+            }
+        }
+
+        let cfg = Config::default();
+        let anki = AnkiClient::new("http://127.0.0.1:1");
+        let mut seen = HashSet::new();
+
+        let req1 = MineRequest {
+            video_path: None,
+            subtitle_path: Some(ep1_path),
+            deck_override: None,
+            dry_run: true,
+            sub_offset_ms: 0,
+            sync_mode_override: None,
+            ref_sub_path: None,
+            previously_seen_words: seen.clone(),
+        };
+        let ep1 = analyze_mining_candidates_with_deps(
+            &cfg,
+            &req1,
+            &anki,
+            &TwoWordTokenizer,
+            &StubDict,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(ep1.candidates.len(), 1);
+        assert_eq!(ep1.candidates[0].expression, "猫");
+        assert_eq!(ep1.candidates[0].source_filename, "ep01.srt");
+
+        record_seen_words(&mut seen, &ep1.candidates);
+
+        let req2 = MineRequest {
+            video_path: None,
+            subtitle_path: Some(ep2_path),
+            deck_override: None,
+            dry_run: true,
+            sub_offset_ms: 0,
+            sync_mode_override: None,
+            ref_sub_path: None,
+            previously_seen_words: seen.clone(),
+        };
+        let ep2 = analyze_mining_candidates_with_deps(
+            &cfg,
+            &req2,
+            &anki,
+            &TwoWordTokenizer,
+            &StubDict,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(ep2.candidates.len(), 1);
+        assert_eq!(ep2.candidates[0].expression, "犬");
+        assert_eq!(ep2.candidates[0].source_filename, "ep02.srt");
     }
 }
