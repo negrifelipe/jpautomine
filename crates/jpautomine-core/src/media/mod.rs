@@ -66,18 +66,132 @@ pub fn compute_screenshot_timestamp(start_ms: u64, end_ms: u64) -> f64 {
     mid_ms as f64 / 1000.0
 }
 
-pub fn build_audio_args(
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AudioTrackInfo {
+    pub stream_index: usize,
+    pub language: Option<String>,
+    pub title: Option<String>,
+    pub is_default: bool,
+    pub is_commentary: bool,
+}
+
+fn is_japanese_language(lang: &str) -> bool {
+    matches!(
+        lang.trim().to_ascii_lowercase().as_str(),
+        "jpn" | "ja" | "japanese"
+    )
+}
+
+pub fn parse_audio_tracks_json(raw: &str) -> Result<Vec<AudioTrackInfo>> {
+    let val: serde_json::Value =
+        serde_json::from_str(raw).context("failed to parse ffprobe audio streams JSON")?;
+    let streams = val
+        .get("streams")
+        .and_then(|v| v.as_array())
+        .map(|v| v.as_slice())
+        .unwrap_or(&[]);
+
+    let mut tracks = Vec::with_capacity(streams.len());
+    for s in streams {
+        let Some(index) = s.get("index").and_then(|v| v.as_u64()) else {
+            continue;
+        };
+        let tags = s.get("tags");
+        let language = tags
+            .and_then(|t| t.get("language").or_else(|| t.get("LANGUAGE")))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        let title = tags
+            .and_then(|t| t.get("title").or_else(|| t.get("TITLE")))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+
+        let disp = s.get("disposition");
+        let is_default = disp
+            .and_then(|d| d.get("default"))
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0)
+            != 0;
+        let disp_comment = disp
+            .and_then(|d| d.get("comment"))
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0)
+            != 0;
+        let title_commentary = title
+            .as_deref()
+            .map(|t| t.to_ascii_lowercase().contains("commentary"))
+            .unwrap_or(false);
+
+        tracks.push(AudioTrackInfo {
+            stream_index: index as usize,
+            language,
+            title,
+            is_default,
+            is_commentary: disp_comment || title_commentary,
+        });
+    }
+    Ok(tracks)
+}
+
+pub fn select_best_japanese_audio_track(tracks: &[AudioTrackInfo]) -> Option<usize> {
+    tracks
+        .iter()
+        .filter(|t| t.language.as_deref().is_some_and(is_japanese_language))
+        .min_by_key(|t| (t.is_commentary, !t.is_default, t.stream_index))
+        .map(|t| t.stream_index)
+}
+
+pub async fn probe_audio_tracks(video_path: &Path) -> Result<Vec<AudioTrackInfo>> {
+    let mut cmd = Command::new("ffprobe");
+    apply_no_window(&mut cmd);
+    cmd.args([
+        "-v",
+        "error",
+        "-select_streams",
+        "a",
+        "-show_entries",
+        "stream=index:stream_tags=language,title:disposition=default,comment",
+        "-of",
+        "json",
+    ]);
+    cmd.arg(video_path);
+
+    let output = cmd
+        .output()
+        .await
+        .context("failed to spawn ffprobe (is FFmpeg installed and on PATH?)")?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        anyhow::bail!("ffprobe failed: {stderr}");
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    parse_audio_tracks_json(&stdout)
+}
+
+pub async fn resolve_japanese_audio_stream(video_path: &Path) -> Option<usize> {
+    match probe_audio_tracks(video_path).await {
+        Ok(tracks) => select_best_japanese_audio_track(&tracks),
+        Err(_) => None,
+    }
+}
+
+pub fn build_audio_args_with_map(
     video_path: &Path,
     out_path: &Path,
     start_secs: f64,
     duration_secs: f64,
     cfg: &MediaConfig,
+    audio_stream_index: Option<usize>,
 ) -> Vec<String> {
     let codec = match cfg.audio_format {
         AudioFormat::Opus => "libopus",
         AudioFormat::Mp3 => "libmp3lame",
     };
-    vec![
+    let mut args = vec![
         "-y".into(),
         "-v".into(),
         "error".into(),
@@ -87,6 +201,12 @@ pub fn build_audio_args(
         format!("{duration_secs:.3}"),
         "-i".into(),
         video_path.to_string_lossy().into_owned(),
+    ];
+    if let Some(idx) = audio_stream_index {
+        args.push("-map".into());
+        args.push(format!("0:{idx}"));
+    }
+    args.extend([
         "-vn".into(),
         "-ac".into(),
         "1".into(),
@@ -95,7 +215,18 @@ pub fn build_audio_args(
         "-b:a".into(),
         cfg.audio_bitrate.clone(),
         out_path.to_string_lossy().into_owned(),
-    ]
+    ]);
+    args
+}
+
+pub fn build_audio_args(
+    video_path: &Path,
+    out_path: &Path,
+    start_secs: f64,
+    duration_secs: f64,
+    cfg: &MediaConfig,
+) -> Vec<String> {
+    build_audio_args_with_map(video_path, out_path, start_secs, duration_secs, cfg, None)
 }
 
 pub fn build_screenshot_args(
@@ -145,6 +276,12 @@ pub async fn extract_media_batch(
             .collect());
     }
 
+    let jp_audio_stream = if media_cfg.extract_audio {
+        resolve_japanese_audio_stream(video_path).await
+    } else {
+        None
+    };
+
     let total = jobs.len();
     let sem = Arc::new(Semaphore::new(media_cfg.concurrency.max(1)));
     let stem = sanitize_filename_stem(source_stem);
@@ -166,7 +303,7 @@ pub async fn extract_media_batch(
                 let fname = format!("{stem}_{:04}.{}", job.id, cfg.audio_format.extension());
                 let path = out_dir.join(&fname);
                 let (ss, dur) = compute_audio_window(job.start_ms, job.end_ms, cfg.audio_padding_ms);
-                let args = build_audio_args(&video, &path, ss, dur, &cfg);
+                let args = build_audio_args_with_map(&video, &path, ss, dur, &cfg, jp_audio_stream);
                 run_ffmpeg(&args).await?;
                 audio_path = Some(path);
                 audio_filename = Some(fname);
@@ -251,8 +388,16 @@ pub async fn extract_preview_card_audio(
     cfg: &MediaConfig,
     out_path: &Path,
 ) -> Result<()> {
+    let jp_audio_stream = resolve_japanese_audio_stream(video_path).await;
     let (start_secs, dur_secs) = compute_audio_window(start_ms, end_ms, cfg.audio_padding_ms);
-    let args = build_audio_args(video_path, out_path, start_secs, dur_secs, cfg);
+    let args = build_audio_args_with_map(
+        video_path,
+        out_path,
+        start_secs,
+        dur_secs,
+        cfg,
+        jp_audio_stream,
+    );
     run_ffmpeg(&args).await
 }
 
@@ -264,8 +409,9 @@ pub async fn extract_preview_audio_wav(
     padding_ms: u64,
     out_path: &Path,
 ) -> Result<()> {
+    let jp_audio_stream = resolve_japanese_audio_stream(video_path).await;
     let (start_secs, dur_secs) = compute_audio_window(start_ms, end_ms, padding_ms);
-    let args = vec![
+    let mut args = vec![
         "-y".into(),
         "-v".into(),
         "error".into(),
@@ -275,13 +421,19 @@ pub async fn extract_preview_audio_wav(
         format!("{dur_secs:.3}"),
         "-i".into(),
         video_path.to_string_lossy().into_owned(),
+    ];
+    if let Some(idx) = jp_audio_stream {
+        args.push("-map".into());
+        args.push(format!("0:{idx}"));
+    }
+    args.extend([
         "-vn".into(),
         "-ac".into(),
         "1".into(),
         "-f".into(),
         "wav".into(),
         out_path.to_string_lossy().into_owned(),
-    ];
+    ]);
     run_ffmpeg(&args).await
 }
 
@@ -424,5 +576,26 @@ mod tests {
             .unwrap();
         let png_bytes = std::fs::read(&png_path).unwrap();
         assert!(png_bytes.starts_with(b"\x89PNG"));
+    }
+
+    #[test]
+    fn selects_japanese_audio_over_english_default_and_commentary() {
+        let json = r#"{
+            "streams": [
+                { "index": 1, "tags": { "language": "eng", "title": "English" }, "disposition": { "default": 1, "comment": 0 } },
+                { "index": 2, "tags": { "language": "jpn", "title": "Japanese Commentary" }, "disposition": { "default": 0, "comment": 1 } },
+                { "index": 3, "tags": { "language": "jpn", "title": "Japanese" }, "disposition": { "default": 0, "comment": 0 } }
+            ]
+        }"#;
+        let tracks = parse_audio_tracks_json(json).unwrap();
+        assert_eq!(select_best_japanese_audio_track(&tracks), Some(3));
+
+        let no_jpn = r#"{
+            "streams": [
+                { "index": 1, "tags": { "language": "eng" }, "disposition": { "default": 1 } }
+            ]
+        }"#;
+        let tracks_no_jpn = parse_audio_tracks_json(no_jpn).unwrap();
+        assert_eq!(select_best_japanese_audio_track(&tracks_no_jpn), None);
     }
 }
