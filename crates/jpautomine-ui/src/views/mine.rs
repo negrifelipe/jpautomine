@@ -464,10 +464,12 @@ impl MineView {
         if !self.jobs.is_empty() {
             ui.add_space(6.0);
             ui.strong(format!("Queued Episodes ({})", self.jobs.len()));
-            egui::ScrollArea::vertical()
+            egui::ScrollArea::both()
                 .id_salt("mine_jobs_scroll")
-                .max_height(130.0)
+                .max_height(150.0)
+                .auto_shrink([false, true])
                 .show(ui, |ui| {
+                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                     let mut remove_idx = None;
                     egui::Grid::new("mine_jobs_grid")
                         .num_columns(5)
