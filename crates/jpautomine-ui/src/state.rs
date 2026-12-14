@@ -71,6 +71,7 @@ pub enum UiMessage {
     BatchPreviewDone,
     ExportFinished {
         job_index: usize,
+        source_name: String,
         result: Result<ExportResult, String>,
     },
     BatchExportDone,
@@ -479,6 +480,7 @@ impl AppState {
                 .map_err(|e| format!("{e:#}"));
                 let _ = tx.send(UiMessage::ExportFinished {
                     job_index,
+                    source_name,
                     result: res,
                 });
                 ctx.request_repaint();

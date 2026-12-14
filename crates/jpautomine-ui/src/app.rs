@@ -125,8 +125,13 @@ impl JpAutoMineApp {
                 UiMessage::BatchPreviewDone => {
                     self.mine.handle_batch_preview_done(ctx, &mut self.state);
                 }
-                UiMessage::ExportFinished { job_index, result } => {
-                    self.mine.handle_export_finished(job_index, result, &mut self.state);
+                UiMessage::ExportFinished {
+                    job_index,
+                    source_name,
+                    result,
+                } => {
+                    self.mine
+                        .handle_export_finished(job_index, source_name, result, &mut self.state);
                 }
                 UiMessage::BatchExportDone => {
                     self.mine.handle_batch_export_done(&mut self.state);

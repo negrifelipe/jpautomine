@@ -46,6 +46,7 @@ pub struct MineView {
     pub audio_progress: Option<(usize, usize, String)>,
     pub sync_notes: Vec<String>,
     pub warnings: Vec<String>,
+    pub errors: Vec<String>,
     pub export_totals: Option<(usize, usize)>,
     pub pending_export_after_preview: bool,
     pub playing_preview: Option<(usize, u64)>,
@@ -54,8 +55,19 @@ pub struct MineView {
 }
 
 impl MineView {
+    fn job_display_name(&self, job_index: usize) -> String {
+        self.jobs
+            .get(job_index)
+            .and_then(|j| j.video_path.as_ref().or(j.subtitle_path.as_ref()))
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+            .map(ToString::to_string)
+            .unwrap_or_else(|| format!("Episode {}", job_index + 1))
+    }
+
     pub fn add_paths(&mut self, paths: Vec<PathBuf>, state: &mut AppState) {
         let mut added = 0usize;
+        let prev_errors = self.errors.len();
         for path in paths {
             match discover_mining_jobs(&path, None) {
                 Ok(discovered) => {
@@ -69,9 +81,18 @@ impl MineView {
                     }
                 }
                 Err(err) => {
-                    state.status_banner = Some((true, format!("{err:#}")));
+                    self.errors.push(format!("{}: {err:#}", path.display()));
                 }
             }
+        }
+        let new_errors = self.errors.len().saturating_sub(prev_errors);
+        if new_errors == 1 {
+            state.status_banner = self.errors.last().cloned().map(|e| (true, e));
+        } else if new_errors > 1 {
+            state.status_banner = Some((
+                true,
+                format!("{new_errors} path(s) failed to queue (see errors below)."),
+            ));
         }
         if added > 0 {
             self.preview_rows.clear();
@@ -156,8 +177,20 @@ impl MineView {
                 self.job_analyses[job_index] = Some(analysis);
             }
             Err(err) => {
-                state.status_banner =
-                    Some((true, format!("Episode {} failed: {err}", job_index + 1)));
+                let name = self.job_display_name(job_index);
+                let msg = format!("Episode {} ({name}): {err}", job_index + 1);
+                self.errors.push(msg.clone());
+                state.status_banner = Some((
+                    true,
+                    if self.errors.len() == 1 {
+                        msg
+                    } else {
+                        format!(
+                            "{} episode(s) failed so far (see errors below).",
+                            self.errors.len()
+                        )
+                    },
+                ));
             }
         }
     }
@@ -166,8 +199,8 @@ impl MineView {
         state.busy_label = None;
         if self.pending_export_after_preview {
             self.pending_export_after_preview = false;
-            self.start_export(ctx, state);
-        } else {
+            self.start_export(ctx, state, false);
+        } else if self.errors.is_empty() {
             state.status_banner = Some((
                 false,
                 format!(
@@ -175,12 +208,22 @@ impl MineView {
                     self.preview_rows.len()
                 ),
             ));
+        } else {
+            state.status_banner = Some((
+                true,
+                format!(
+                    "Preview complete: {} candidate(s) found, {} episode(s) failed (see errors below).",
+                    self.preview_rows.len(),
+                    self.errors.len()
+                ),
+            ));
         }
     }
 
     pub fn handle_export_finished(
         &mut self,
-        job_index: usize,
+        _job_index: usize,
+        source_name: String,
         result: Result<ExportResult, String>,
         state: &mut AppState,
     ) {
@@ -190,8 +233,19 @@ impl MineView {
                 self.export_totals = Some((created + res.notes_created, skipped + res.notes_skipped));
             }
             Err(err) => {
-                state.status_banner =
-                    Some((true, format!("Export failed for episode {}: {err}", job_index + 1)));
+                let msg = format!("Export failed ({source_name}): {err}");
+                self.errors.push(msg.clone());
+                state.status_banner = Some((
+                    true,
+                    if self.errors.len() == 1 {
+                        msg
+                    } else {
+                        format!(
+                            "{} error(s) so far (see errors below).",
+                            self.errors.len()
+                        )
+                    },
+                ));
             }
         }
     }
@@ -201,10 +255,20 @@ impl MineView {
         self.media_progress = None;
         self.audio_progress = None;
         if let Some((created, skipped)) = self.export_totals {
-            state.status_banner = Some((
-                false,
-                format!("Mining complete: {created} note(s) created, {skipped} skipped."),
-            ));
+            if self.errors.is_empty() {
+                state.status_banner = Some((
+                    false,
+                    format!("Mining complete: {created} note(s) created, {skipped} skipped."),
+                ));
+            } else {
+                state.status_banner = Some((
+                    true,
+                    format!(
+                        "Mining complete: {created} note(s) created, {skipped} skipped, {} error(s) (see errors below).",
+                        self.errors.len()
+                    ),
+                ));
+            }
         }
     }
 
@@ -263,6 +327,7 @@ impl MineView {
         self.job_analyses.clear();
         self.sync_notes.clear();
         self.warnings.clear();
+        self.errors.clear();
         self.export_totals = None;
         let jobs: Vec<_> = self
             .jobs
@@ -277,8 +342,11 @@ impl MineView {
         state.spawn_preview_jobs(ctx, jobs, deck_override, self.sync_mode_override);
     }
 
-    fn start_export(&mut self, ctx: &egui::Context, state: &mut AppState) {
+    fn start_export(&mut self, ctx: &egui::Context, state: &mut AppState, clear_errors: bool) {
         self.warnings.clear();
+        if clear_errors {
+            self.errors.clear();
+        }
         self.export_totals = Some((0, 0));
         self.media_progress = None;
         self.audio_progress = None;
@@ -392,6 +460,7 @@ impl MineView {
                         self.job_analyses.clear();
                         self.sync_notes.clear();
                         self.warnings.clear();
+                        self.errors.clear();
                         self.export_totals = None;
                     }
                 });
@@ -558,10 +627,43 @@ impl MineView {
                     self.pending_export_after_preview = true;
                     self.start_preview(ui.ctx(), state);
                 } else {
-                    self.start_export(ui.ctx(), state);
+                    self.start_export(ui.ctx(), state, true);
                 }
             }
         });
+
+        if !self.errors.is_empty() {
+            ui.add_space(6.0);
+            let mut clear_errors = false;
+            egui::Frame::group(ui.style())
+                .stroke(egui::Stroke::new(1.2, egui::Color32::from_rgb(200, 70, 70)))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.colored_label(
+                            egui::Color32::from_rgb(230, 95, 95),
+                            egui::RichText::new(format!("Errors ({})", self.errors.len())).strong(),
+                        );
+                        if ui.small_button("Clear").clicked() {
+                            clear_errors = true;
+                        }
+                    });
+                    egui::ScrollArea::vertical()
+                        .id_salt("mine_errors_scroll")
+                        .max_height(110.0)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            for err in &self.errors {
+                                ui.colored_label(
+                                    egui::Color32::from_rgb(230, 95, 95),
+                                    format!("• {err}"),
+                                );
+                            }
+                        });
+                });
+            if clear_errors {
+                self.errors.clear();
+            }
+        }
 
         if !self.sync_notes.is_empty() {
             ui.add_space(4.0);
