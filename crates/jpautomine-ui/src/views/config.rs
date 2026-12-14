@@ -40,7 +40,6 @@ pub struct ConfigView {
     custom_regex_text: String,
     custom_regex_synced: bool,
     subtitle_preview_input: String,
-    viewport_width: f32,
     pub rerun_wizard_requested: bool,
 }
 
@@ -62,7 +61,6 @@ impl Default for ConfigView {
             custom_regex_text: String::new(),
             custom_regex_synced: false,
             subtitle_preview_input: "1\n00:00:01,000 --> 00:00:03,000\n（くるみ）《あの頃　ニュースは\n１００年に一度の大不況だとか➨\n\n2\n00:00:03,000 --> 00:00:05,500\n世界的金融危機だとか》[拍手]♪\n".to_string(),
-            viewport_width: 0.0,
             rerun_wizard_requested: false,
         }
     }
@@ -129,7 +127,6 @@ impl ConfigView {
 
     pub fn ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, state: &mut AppState) {
         self.ensure_synced(state);
-        self.viewport_width = ui.available_width();
 
         ui.heading("Settings");
         ui.add_space(4.0);
@@ -155,7 +152,7 @@ impl ConfigView {
 
         // Reserve space at the bottom for the sticky Save/Discard bar.
         let avail_height = (ui.available_height() - 52.0).max(100.0);
-        egui::ScrollArea::both()
+        egui::ScrollArea::vertical()
             .id_salt("config_scroll")
             .max_height(avail_height)
             .auto_shrink([false, false])
@@ -211,7 +208,7 @@ impl ConfigView {
         ctx: &egui::Context,
         state: &mut AppState,
     ) {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label("AnkiConnect URL:");
             ui.text_edit_singleline(&mut state.config.anki.url);
             if ui.button("Test & Refresh").clicked() {
@@ -220,7 +217,7 @@ impl ConfigView {
         });
 
         ui.add_space(4.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label("Target Deck:");
             if state.decks.is_empty() {
                 ui.text_edit_singleline(&mut state.config.anki.target_deck);
@@ -301,7 +298,7 @@ impl ConfigView {
         );
 
         ui.add_space(4.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label("Known Word Fields:");
             let mut expr_text = state.config.anki.known_word_fields.join(", ");
             if ui.text_edit_singleline(&mut expr_text).changed() {
@@ -313,7 +310,7 @@ impl ConfigView {
             }
         });
 
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label("Tags (comma-separated):");
             let mut tags_text = state.config.anki.tags.join(", ");
             if ui.text_edit_singleline(&mut tags_text).changed() {
@@ -459,7 +456,7 @@ impl ConfigView {
             .add(
                 egui::TextEdit::multiline(&mut self.custom_regex_text)
                     .desired_rows(4)
-                    .desired_width((self.viewport_width - 36.0).clamp(240.0, 760.0)),
+                    .desired_width(f32::INFINITY),
             )
             .changed()
         {
@@ -480,7 +477,7 @@ impl ConfigView {
             ui.add(
                 egui::TextEdit::multiline(&mut self.subtitle_preview_input)
                     .desired_rows(5)
-                    .desired_width((self.viewport_width - 36.0).clamp(240.0, 760.0)),
+                    .desired_width(f32::INFINITY),
             );
             ui.add_space(4.0);
             match parse_subtitle_str_with_config(
@@ -516,7 +513,7 @@ impl ConfigView {
             &mut state.config.audio.enabled,
             "Enable expression audio ({audio})",
         );
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label("Concurrency:");
             ui.add(egui::DragValue::new(&mut state.config.audio.concurrency).range(1..=16));
             ui.label("Timeout (secs):");
@@ -524,7 +521,7 @@ impl ConfigView {
         });
 
         ui.add_space(6.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.strong("Audio Sources (tried top-to-bottom)");
             if ui
                 .add_enabled(
@@ -550,7 +547,11 @@ impl ConfigView {
             let mut move_op: Option<(usize, isize)> = None;
             let mut remove_idx: Option<usize> = None;
 
-            egui::Grid::new("cfg_audio_sources_grid")
+            egui::ScrollArea::horizontal()
+                .id_salt("cfg_audio_sources_hscroll")
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    egui::Grid::new("cfg_audio_sources_grid")
                 .num_columns(6)
                 .spacing([8.0, 4.0])
                 .striped(true)
@@ -598,6 +599,7 @@ impl ConfigView {
                         ui.end_row();
                     }
                 });
+                });
 
             if let Some((idx, delta)) = move_op {
                 let target = (idx as isize + delta) as usize;
@@ -611,7 +613,7 @@ impl ConfigView {
         ui.add_space(8.0);
         egui::Frame::group(ui.style()).show(ui, |ui| {
             ui.strong("Add Audio Source");
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label("Type:");
                 egui::ComboBox::from_id_salt("cfg_new_audio_kind")
                     .selected_text(self.new_audio_kind.display_name())
@@ -641,12 +643,12 @@ impl ConfigView {
             });
 
             if self.new_audio_kind.requires_url() {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label("URL:");
                     ui.add(
                         egui::TextEdit::singleline(&mut self.new_audio_url)
                             .hint_text("http://localhost:5050/?term={term}&reading={reading}")
-                            .desired_width(380.0),
+                            .desired_width((ui.available_width() - 50.0).clamp(160.0, 380.0)),
                     );
                 });
             }
@@ -683,7 +685,7 @@ impl ConfigView {
         ui.add_space(8.0);
         egui::Frame::group(ui.style()).show(ui, |ui| {
             ui.strong("Test Audio Lookup");
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label("Expression:");
                 ui.add(egui::TextEdit::singleline(&mut self.test_audio_expr).desired_width(100.0));
                 ui.label("Reading:");
@@ -760,7 +762,7 @@ impl ConfigView {
         let resp = ui.add(
             egui::TextEdit::multiline(&mut self.ignored_words_text)
                 .desired_rows(8)
-                .desired_width((self.viewport_width - 36.0).clamp(240.0, 760.0)),
+                .desired_width(f32::INFINITY),
         );
         if resp.changed() {
             self.ignored_words_dirty = true;

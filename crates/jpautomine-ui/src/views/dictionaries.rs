@@ -65,7 +65,7 @@ impl DictionariesView {
 
         ui.separator();
 
-        egui::ScrollArea::both()
+        egui::ScrollArea::vertical()
             .id_salt("dicts_scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -183,7 +183,11 @@ impl DictionariesView {
                     return;
                 }
 
-                egui::Grid::new(format!("dict_grid_{title}"))
+                egui::ScrollArea::horizontal()
+                    .id_salt(format!("dict_grid_hscroll_{title}"))
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        egui::Grid::new(format!("dict_grid_{title}"))
                     .num_columns(7)
                     .spacing([12.0, 6.0])
                     .max_col_width(340.0)
@@ -273,6 +277,7 @@ impl DictionariesView {
                             }
                             ui.end_row();
                         }
+                    });
                     });
             });
     }

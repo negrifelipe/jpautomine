@@ -28,7 +28,7 @@ pub fn show_field_mapping_editor(
         mapping.keys().cloned().collect()
     };
 
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         if ui.button("Auto-fill Empty Fields").clicked() {
             for field in &fields_to_show {
                 let entry = mapping.entry(field.clone()).or_default();
@@ -46,7 +46,11 @@ pub fn show_field_mapping_editor(
     }
 
     ui.add_space(4.0);
-    egui::Grid::new(format!("{id_salt}_grid"))
+    egui::ScrollArea::horizontal()
+        .id_salt(format!("{id_salt}_hscroll"))
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            egui::Grid::new(format!("{id_salt}_grid"))
         .num_columns(4)
         .spacing([8.0, 6.0])
         .striped(true)
@@ -71,7 +75,7 @@ pub fn show_field_mapping_editor(
                     .selected_text("+ Token")
                     .width(220.0)
                     .show_ui(ui, |ui| {
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
                             ui.label("Filter:");
                             ui.text_edit_singleline(&mut editor_state.token_filter);
                         });
@@ -118,6 +122,7 @@ pub fn show_field_mapping_editor(
                 ui.end_row();
             }
         });
+        });
 
     if editor_state.show_preview {
         ui.add_space(8.0);
@@ -126,7 +131,11 @@ pub fn show_field_mapping_editor(
             .show(ui, |ui| {
                 let sample = CardData::sample_preview(dicts);
                 let resolved = sample.resolve_anki_fields_with_options(mapping, glossary_cfg);
-                egui::Grid::new(format!("{id_salt}_preview_grid"))
+                egui::ScrollArea::horizontal()
+                    .id_salt(format!("{id_salt}_preview_hscroll"))
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        egui::Grid::new(format!("{id_salt}_preview_grid"))
                     .num_columns(2)
                     .spacing([12.0, 4.0])
                     .striped(true)
@@ -136,6 +145,7 @@ pub fn show_field_mapping_editor(
                             ui.label(v);
                             ui.end_row();
                         }
+                    });
                     });
             });
     }
