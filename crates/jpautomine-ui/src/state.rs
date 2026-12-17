@@ -12,7 +12,8 @@ use jpautomine_core::dictionary::download::{RecommendedDict, download_and_import
 use jpautomine_core::dictionary::{DictionaryCategory, DictionaryManager, InstalledDictionary};
 use jpautomine_core::events::MiningEvent;
 use jpautomine_core::media::{
-    extract_preview_audio_wav, extract_preview_card_audio, extract_preview_screenshot,
+    AudioTrackInfo, extract_preview_audio_wav, extract_preview_card_audio,
+    extract_preview_screenshot, probe_audio_tracks,
 };
 use jpautomine_core::pipeline::{
     AnalysisResult, ExportResult, MineRequest, analyze_mining_candidates, export_cards_to_anki,
@@ -79,6 +80,10 @@ pub enum UiMessage {
     BusyLabelUpdate(String),
     AudioTestFinished(Result<String, String>),
     DictLookupFinished(Result<String, String>),
+    AudioTracksProbed {
+        video_path: PathBuf,
+        tracks: Vec<AudioTrackInfo>,
+    },
     PreviewAudioFinished {
         row_index: usize,
         play_id: u64,
@@ -431,10 +436,29 @@ impl AppState {
         Ok(to_append.len())
     }
 
+    pub fn spawn_probe_audio_tracks(&self, ctx: &egui::Context, video_paths: Vec<PathBuf>) {
+        if video_paths.is_empty() {
+            return;
+        }
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        self.runtime.spawn(async move {
+            for vp in video_paths {
+                if let Ok(tracks) = probe_audio_tracks(&vp).await {
+                    let _ = tx.send(UiMessage::AudioTracksProbed {
+                        video_path: vp,
+                        tracks,
+                    });
+                    ctx.request_repaint();
+                }
+            }
+        });
+    }
+
     pub fn spawn_preview_jobs(
         &mut self,
         ctx: &egui::Context,
-        jobs: Vec<(Option<PathBuf>, Option<PathBuf>, i64)>,
+        jobs: Vec<(Option<PathBuf>, Option<PathBuf>, i64, Option<usize>)>,
         deck_override: Option<String>,
         sync_mode_override: Option<SubtitleSyncMode>,
     ) {
@@ -459,7 +483,7 @@ impl AppState {
 
             let mut seen_words: HashSet<String> = HashSet::new();
             let mut cancelled = false;
-            for (job_index, (video_path, subtitle_path, sub_offset_ms)) in
+            for (job_index, (video_path, subtitle_path, sub_offset_ms, audio_stream_override)) in
                 jobs.into_iter().enumerate()
             {
                 if cancel.load(Ordering::SeqCst) {
@@ -475,6 +499,7 @@ impl AppState {
                     sync_mode_override,
                     ref_sub_path: None,
                     previously_seen_words: seen_words.clone(),
+                    audio_stream_override,
                 };
                 let res = analyze_mining_candidates(&config, &req, Some(ev_tx.clone()))
                     .await
@@ -506,6 +531,7 @@ impl AppState {
             String,
             String,
             Vec<jpautomine_core::card::CardData>,
+            Option<usize>,
         )>,
         deck_override: Option<String>,
     ) {
@@ -529,7 +555,7 @@ impl AppState {
             });
 
             let mut cancelled = false;
-            for (job_index, (video_path, source_name, source_stem, mut cards)) in
+            for (job_index, (video_path, source_name, source_stem, mut cards, audio_stream_override)) in
                 jobs.into_iter().enumerate()
             {
                 if cancel.load(Ordering::SeqCst) {
@@ -543,6 +569,7 @@ impl AppState {
                     &source_name,
                     &source_stem,
                     deck_override.as_deref(),
+                    audio_stream_override,
                     Some(ev_tx.clone()),
                 )
                 .await
@@ -657,6 +684,7 @@ impl AppState {
         video_path: PathBuf,
         start_ms: u64,
         end_ms: u64,
+        audio_stream_override: Option<usize>,
     ) -> u64 {
         self.audio_preview.stop();
         let play_id = self.audio_preview.allocate_id();
@@ -678,6 +706,7 @@ impl AppState {
                 end_ms,
                 &media_cfg,
                 &card_audio_path,
+                audio_stream_override,
             )
             .await
             {
@@ -694,6 +723,7 @@ impl AppState {
                                 end_ms,
                                 media_cfg.audio_padding_ms,
                                 &wav_path,
+                                audio_stream_override,
                             )
                             .await
                             {

@@ -6,6 +6,7 @@ use jpautomine_core::batch::discover_mining_jobs;
 use jpautomine_core::card::CardData;
 use jpautomine_core::config::SubtitleSyncMode;
 use jpautomine_core::events::MiningEvent;
+use jpautomine_core::media::{AudioTrackInfo, select_best_japanese_audio_track};
 use jpautomine_core::pipeline::{AnalysisResult, ExportResult};
 
 use crate::preview_media::open_file_externally;
@@ -25,6 +26,9 @@ pub struct QueuedJob {
     pub subtitle_path: Option<PathBuf>,
     pub offset_ms: i64,
     pub status: JobStatus,
+    pub audio_tracks: Vec<AudioTrackInfo>,
+    pub audio_tracks_probed: bool,
+    pub audio_stream_override: Option<usize>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -97,18 +101,25 @@ impl MineView {
             .unwrap_or_else(|| format!("Episode {}", job_index + 1))
     }
 
-    pub fn add_paths(&mut self, paths: Vec<PathBuf>, state: &mut AppState) {
+    pub fn add_paths(&mut self, ctx: &egui::Context, paths: Vec<PathBuf>, state: &mut AppState) {
         let mut added = 0usize;
+        let mut new_videos: Vec<PathBuf> = Vec::new();
         let prev_errors = self.errors.len();
         for path in paths {
             match discover_mining_jobs(&path, None) {
                 Ok(discovered) => {
                     for (video_path, subtitle_path) in discovered {
+                        if let Some(vp) = &video_path {
+                            new_videos.push(vp.clone());
+                        }
                         self.jobs.push(QueuedJob {
                             video_path,
                             subtitle_path,
                             offset_ms: 0,
                             status: JobStatus::Pending,
+                            audio_tracks: Vec::new(),
+                            audio_tracks_probed: false,
+                            audio_stream_override: None,
                         });
                         added += 1;
                     }
@@ -117,6 +128,9 @@ impl MineView {
                     self.errors.push(format!("{}: {err:#}", path.display()));
                 }
             }
+        }
+        if !new_videos.is_empty() {
+            state.spawn_probe_audio_tracks(ctx, new_videos);
         }
         let new_errors = self.errors.len().saturating_sub(prev_errors);
         if new_errors == 1 {
@@ -131,6 +145,15 @@ impl MineView {
             self.preview_rows.clear();
             self.job_analyses.clear();
             self.export_totals = None;
+        }
+    }
+
+    pub fn handle_audio_tracks_probed(&mut self, video_path: PathBuf, tracks: Vec<AudioTrackInfo>) {
+        for job in &mut self.jobs {
+            if job.video_path.as_ref() == Some(&video_path) {
+                job.audio_tracks = tracks.clone();
+                job.audio_tracks_probed = true;
+            }
         }
     }
 
@@ -393,7 +416,14 @@ impl MineView {
         let jobs: Vec<_> = self
             .jobs
             .iter()
-            .map(|j| (j.video_path.clone(), j.subtitle_path.clone(), j.offset_ms))
+            .map(|j| {
+                (
+                    j.video_path.clone(),
+                    j.subtitle_path.clone(),
+                    j.offset_ms,
+                    j.audio_stream_override,
+                )
+            })
             .collect();
         let deck_override = if self.deck_override.trim().is_empty() {
             None
@@ -443,7 +473,13 @@ impl MineView {
                     (name, stem)
                 }
             };
-            export_jobs.push((job.video_path.clone(), source_name, source_stem, cards));
+            export_jobs.push((
+                job.video_path.clone(),
+                source_name,
+                source_stem,
+                cards,
+                job.audio_stream_override,
+            ));
         }
 
         if export_jobs.is_empty() {
@@ -474,7 +510,7 @@ impl MineView {
                 .collect()
         });
         if !busy && !dropped.is_empty() {
-            self.add_paths(dropped, state);
+            self.add_paths(ui.ctx(), dropped, state);
         }
         let hovering_files = ui.ctx().input(|i| !i.raw.hovered_files.is_empty());
 
@@ -508,7 +544,7 @@ impl MineView {
                             )
                             .pick_files()
                     {
-                        self.add_paths(paths, state);
+                        self.add_paths(ui.ctx(), paths, state);
                     }
                     if ui
                         .add_enabled(!busy, egui::Button::new("Select Folder..."))
@@ -516,7 +552,7 @@ impl MineView {
                         .clicked()
                         && let Some(folder) = rfd::FileDialog::new().pick_folder()
                     {
-                        self.add_paths(vec![folder], state);
+                        self.add_paths(ui.ctx(), vec![folder], state);
                     }
                     if ui
                         .add_enabled(!busy && !self.jobs.is_empty(), egui::Button::new("Clear Queue"))
@@ -618,8 +654,10 @@ impl MineView {
                 .show(ui, |ui| {
                     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                     let mut remove_idx = None;
+                    let mut apply_audio_to_all: Option<usize> = None;
+                    let total_jobs = self.jobs.len();
                     egui::Grid::new("mine_jobs_grid")
-                        .num_columns(6)
+                        .num_columns(7)
                         .spacing([8.0, 4.0])
                         .striped(true)
                         .show(ui, |ui| {
@@ -670,6 +708,71 @@ impl MineView {
                                     .on_disabled_hover_text(busy_hint);
                                 });
                                 ui.horizontal(|ui| {
+                                    if job.video_path.is_none() {
+                                        ui.weak("-");
+                                    } else {
+                                        let auto_jp = select_best_japanese_audio_track(&job.audio_tracks);
+                                        let selected_rich = match job.audio_stream_override {
+                                            Some(idx) => {
+                                                let label = job
+                                                    .audio_tracks
+                                                    .iter()
+                                                    .find(|t| t.stream_index == idx)
+                                                    .map(AudioTrackInfo::display_label)
+                                                    .unwrap_or_else(|| format!("Track #{idx}"));
+                                                egui::RichText::new(label)
+                                            }
+                                            None if job.audio_tracks_probed => match auto_jp {
+                                                Some(jp_idx) => {
+                                                    egui::RichText::new(format!("Auto (JP → #{jp_idx})"))
+                                                }
+                                                None if job.audio_tracks.len() > 1 => {
+                                                    egui::RichText::new("Auto (No JP found)")
+                                                        .color(egui::Color32::from_rgb(220, 160, 60))
+                                                }
+                                                None => egui::RichText::new("Auto (Default)"),
+                                            },
+                                            None => egui::RichText::new("Auto (JP)"),
+                                        };
+                                        ui.add_enabled_ui(!busy, |ui| {
+                                            egui::ComboBox::from_id_salt(format!("job_audio_track_{idx}"))
+                                                .selected_text(selected_rich)
+                                                .width(180.0)
+                                                .show_ui(ui, |ui| {
+                                                    ui.selectable_value(
+                                                        &mut job.audio_stream_override,
+                                                        None,
+                                                        "Auto (Japanese)",
+                                                    );
+                                                    for track in &job.audio_tracks {
+                                                        let suffix = if auto_jp == Some(track.stream_index) {
+                                                            " ★ JP"
+                                                        } else {
+                                                            ""
+                                                        };
+                                                        let label = format!("{}{suffix}", track.display_label());
+                                                        ui.selectable_value(
+                                                            &mut job.audio_stream_override,
+                                                            Some(track.stream_index),
+                                                            label,
+                                                        );
+                                                    }
+                                                });
+                                            if total_jobs > 1
+                                                && let Some(track_idx) = job.audio_stream_override
+                                                && ui
+                                                    .small_button("All")
+                                                    .on_hover_text(format!(
+                                                        "Apply track #{track_idx} to all queued episodes"
+                                                    ))
+                                                    .clicked()
+                                            {
+                                                apply_audio_to_all = Some(track_idx);
+                                            }
+                                        });
+                                    }
+                                });
+                                ui.horizontal(|ui| {
                                     if ui
                                         .add_enabled(!busy, egui::Button::new("Set Sub...").small())
                                         .on_disabled_hover_text(busy_hint)
@@ -691,6 +794,13 @@ impl MineView {
                                 ui.end_row();
                             }
                         });
+                    if let Some(track_idx) = apply_audio_to_all {
+                        for j in &mut self.jobs {
+                            if j.video_path.is_some() {
+                                j.audio_stream_override = Some(track_idx);
+                            }
+                        }
+                    }
                     if let Some(idx) = remove_idx {
                         self.jobs.remove(idx);
                         self.preview_rows.clear();
@@ -971,7 +1081,7 @@ impl MineView {
                     let jobs = &self.jobs;
                     let playing_preview = &mut self.playing_preview;
                     let loading_image_row = &mut self.loading_image_row;
-                    let mut audio_action: Option<(usize, Option<(PathBuf, u64, u64)>)> = None;
+                    let mut audio_action: Option<(usize, Option<(PathBuf, u64, u64, Option<usize>)>)> = None;
                     let mut image_action: Option<(usize, String, String, PathBuf, u64, u64)> = None;
 
                     let padding_ms = state.config.media.audio_padding_ms;
@@ -980,6 +1090,9 @@ impl MineView {
                         let row_idx = visible_indices[row.index()];
                         let r = &mut self.preview_rows[row_idx];
                         let video_path = jobs.get(r.job_index).and_then(|j| j.video_path.clone());
+                        let audio_override = jobs
+                            .get(r.job_index)
+                            .and_then(|j| j.audio_stream_override);
                         let has_video = video_path.is_some();
                         let (card_start_ms, card_end_ms) =
                             card_audio_bounds_ms(r.card.start_ms, r.card.end_ms, padding_ms);
@@ -1015,7 +1128,7 @@ impl MineView {
                                     } else if let Some(vp) = video_path.clone() {
                                         audio_action = Some((
                                             row_idx,
-                                            Some((vp, r.card.start_ms, r.card.end_ms)),
+                                            Some((vp, r.card.start_ms, r.card.end_ms, audio_override)),
                                         ));
                                     }
                                 }
@@ -1104,9 +1217,15 @@ impl MineView {
                     });
 
                     if let Some((row_idx, maybe_play)) = audio_action {
-                        if let Some((vp, start_ms, end_ms)) = maybe_play {
-                            let play_id =
-                                state.spawn_preview_audio(&ctx, row_idx, vp, start_ms, end_ms);
+                        if let Some((vp, start_ms, end_ms, audio_override)) = maybe_play {
+                            let play_id = state.spawn_preview_audio(
+                                &ctx,
+                                row_idx,
+                                vp,
+                                start_ms,
+                                end_ms,
+                                audio_override,
+                            );
                             *playing_preview = Some((row_idx, play_id));
                         } else {
                             state.stop_preview_audio();

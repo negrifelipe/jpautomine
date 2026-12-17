@@ -28,6 +28,7 @@ pub struct MineRequest {
     pub sync_mode_override: Option<SubtitleSyncMode>,
     pub ref_sub_path: Option<PathBuf>,
     pub previously_seen_words: HashSet<String>,
+    pub audio_stream_override: Option<usize>,
 }
 
 /// Records each candidate card's `lemma` and `expression` into `seen` so
@@ -85,6 +86,7 @@ pub async fn export_cards_to_anki(
     source_name: &str,
     source_stem: &str,
     deck_override: Option<&str>,
+    audio_stream_override: Option<usize>,
     events: Option<mpsc::Sender<MiningEvent>>,
 ) -> Result<ExportResult> {
     let anki = AnkiClient::new(&config.anki.url);
@@ -95,6 +97,7 @@ pub async fn export_cards_to_anki(
         source_name,
         source_stem,
         deck_override,
+        audio_stream_override,
         &anki,
         events,
     )
@@ -142,6 +145,7 @@ pub async fn run_mining_pipeline_with_deps(
         &analysis.source_name,
         &analysis.source_stem,
         req.deck_override.as_deref(),
+        req.audio_stream_override,
         anki,
         events,
     )
@@ -211,6 +215,7 @@ pub async fn analyze_mining_candidates_with_deps(
             effective_sync_mode,
             config.subtitles.sync_split_penalty,
             config.subtitles.sync_no_splits,
+            req.audio_stream_override,
         )
         .await
         {
@@ -350,6 +355,7 @@ pub async fn export_cards_to_anki_with_deps(
     source_name: &str,
     source_stem: &str,
     deck_override: Option<&str>,
+    audio_stream_override: Option<usize>,
     anki: &AnkiClient,
     events: Option<mpsc::Sender<MiningEvent>>,
 ) -> Result<ExportResult> {
@@ -390,6 +396,7 @@ pub async fn export_cards_to_anki_with_deps(
             &config.media,
             temp_dir.path(),
             &emitter,
+            audio_stream_override,
         )
         .await?;
 
@@ -572,6 +579,7 @@ mod tests {
             sync_mode_override: None,
             ref_sub_path: None,
             previously_seen_words: HashSet::new(),
+            audio_stream_override: None,
         };
 
         let summary = run_mining_pipeline_with_deps(
@@ -620,6 +628,7 @@ mod tests {
             sync_mode_override: None,
             ref_sub_path: None,
             previously_seen_words: HashSet::new(),
+            audio_stream_override: None,
         };
 
         let summary = run_mining_pipeline_with_deps(
@@ -697,6 +706,7 @@ mod tests {
             sync_mode_override: None,
             ref_sub_path: None,
             previously_seen_words: seen.clone(),
+            audio_stream_override: None,
         };
         let ep1 = analyze_mining_candidates_with_deps(
             &cfg,
@@ -723,6 +733,7 @@ mod tests {
             sync_mode_override: None,
             ref_sub_path: None,
             previously_seen_words: seen.clone(),
+            audio_stream_override: None,
         };
         let ep2 = analyze_mining_candidates_with_deps(
             &cfg,

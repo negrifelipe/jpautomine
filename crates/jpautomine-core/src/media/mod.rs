@@ -71,8 +71,43 @@ pub struct AudioTrackInfo {
     pub stream_index: usize,
     pub language: Option<String>,
     pub title: Option<String>,
+    pub codec_name: Option<String>,
+    pub channels: Option<u32>,
     pub is_default: bool,
     pub is_commentary: bool,
+}
+
+impl AudioTrackInfo {
+    pub fn display_label(&self) -> String {
+        let mut meta = Vec::new();
+        if let Some(lang) = &self.language {
+            meta.push(lang.clone());
+        }
+        if let Some(codec) = &self.codec_name {
+            if let Some(ch) = self.channels {
+                meta.push(format!("{codec} {ch}ch"));
+            } else {
+                meta.push(codec.clone());
+            }
+        }
+        if self.is_default {
+            meta.push("default".to_string());
+        }
+        if self.is_commentary {
+            meta.push("commentary".to_string());
+        }
+
+        let meta_str = if meta.is_empty() {
+            String::new()
+        } else {
+            format!(" [{}]", meta.join(", "))
+        };
+        if let Some(title) = &self.title {
+            format!("#{} — {}{}", self.stream_index, title, meta_str)
+        } else {
+            format!("#{}{}", self.stream_index, meta_str)
+        }
+    }
 }
 
 fn is_japanese_language(lang: &str) -> bool {
@@ -80,6 +115,16 @@ fn is_japanese_language(lang: &str) -> bool {
         lang.trim().to_ascii_lowercase().as_str(),
         "jpn" | "ja" | "japanese"
     )
+}
+
+fn is_japanese_title(title: &str) -> bool {
+    let lower = title.trim().to_ascii_lowercase();
+    lower.contains("japanese")
+        || lower.contains("jpn")
+        || title.contains("日本語")
+        || lower == "jp"
+        || lower.contains("(jp)")
+        || lower.contains("[jp]")
 }
 
 pub fn parse_audio_tracks_json(raw: &str) -> Result<Vec<AudioTrackInfo>> {
@@ -126,10 +171,23 @@ pub fn parse_audio_tracks_json(raw: &str) -> Result<Vec<AudioTrackInfo>> {
             .map(|t| t.to_ascii_lowercase().contains("commentary"))
             .unwrap_or(false);
 
+        let codec_name = s
+            .get("codec_name")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        let channels = s
+            .get("channels")
+            .and_then(|v| v.as_u64())
+            .map(|c| c as u32);
+
         tracks.push(AudioTrackInfo {
             stream_index: index as usize,
             language,
             title,
+            codec_name,
+            channels,
             is_default,
             is_commentary: disp_comment || title_commentary,
         });
@@ -140,8 +198,14 @@ pub fn parse_audio_tracks_json(raw: &str) -> Result<Vec<AudioTrackInfo>> {
 pub fn select_best_japanese_audio_track(tracks: &[AudioTrackInfo]) -> Option<usize> {
     tracks
         .iter()
-        .filter(|t| t.language.as_deref().is_some_and(is_japanese_language))
-        .min_by_key(|t| (t.is_commentary, !t.is_default, t.stream_index))
+        .filter(|t| {
+            t.language.as_deref().is_some_and(is_japanese_language)
+                || t.title.as_deref().is_some_and(is_japanese_title)
+        })
+        .min_by_key(|t| {
+            let lang_matches = t.language.as_deref().is_some_and(is_japanese_language);
+            (t.is_commentary, !lang_matches, !t.is_default, t.stream_index)
+        })
         .map(|t| t.stream_index)
 }
 
@@ -155,7 +219,7 @@ pub async fn probe_audio_tracks(video_path: &Path) -> Result<Vec<AudioTrackInfo>
         "-select_streams",
         "a",
         "-show_entries",
-        "stream=index:stream_tags=language,title:disposition=default,comment",
+        "stream=index,codec_name,channels:stream_tags=language,title:disposition=default,comment",
         "-of",
         "json",
     ]);
@@ -178,6 +242,16 @@ pub async fn resolve_japanese_audio_stream(video_path: &Path) -> Option<usize> {
         Ok(tracks) => select_best_japanese_audio_track(&tracks),
         Err(_) => None,
     }
+}
+
+pub async fn resolve_audio_stream(
+    video_path: &Path,
+    override_index: Option<usize>,
+) -> Option<usize> {
+    if override_index.is_some() {
+        return override_index;
+    }
+    resolve_japanese_audio_stream(video_path).await
 }
 
 pub fn build_audio_args_with_map(
@@ -263,6 +337,7 @@ pub async fn extract_media_batch(
     media_cfg: &MediaConfig,
     temp_dir: &Path,
     events: &EventEmitter,
+    audio_stream_override: Option<usize>,
 ) -> Result<Vec<MediaOutput>> {
     if jobs.is_empty() || (!media_cfg.extract_audio && !media_cfg.extract_picture) {
         return Ok(jobs
@@ -278,7 +353,7 @@ pub async fn extract_media_batch(
     }
 
     let jp_audio_stream = if media_cfg.extract_audio {
-        resolve_japanese_audio_stream(video_path).await
+        resolve_audio_stream(video_path, audio_stream_override).await
     } else {
         None
     };
@@ -401,8 +476,9 @@ pub async fn extract_preview_card_audio(
     end_ms: u64,
     cfg: &MediaConfig,
     out_path: &Path,
+    audio_stream_override: Option<usize>,
 ) -> Result<()> {
-    let jp_audio_stream = resolve_japanese_audio_stream(video_path).await;
+    let jp_audio_stream = resolve_audio_stream(video_path, audio_stream_override).await;
     let (start_secs, dur_secs) = compute_audio_window(start_ms, end_ms, cfg.audio_padding_ms);
     let args = build_audio_args_with_map(
         video_path,
@@ -422,8 +498,9 @@ pub async fn extract_preview_audio_wav(
     end_ms: u64,
     padding_ms: u64,
     out_path: &Path,
+    audio_stream_override: Option<usize>,
 ) -> Result<()> {
-    let jp_audio_stream = resolve_japanese_audio_stream(video_path).await;
+    let jp_audio_stream = resolve_audio_stream(video_path, audio_stream_override).await;
     let (start_secs, dur_secs) = compute_audio_window(start_ms, end_ms, padding_ms);
     let mut args = vec![
         "-y".into(),
@@ -543,6 +620,7 @@ mod tests {
             &cfg,
             dir.path(),
             &EventEmitter::default(),
+            None,
         )
         .await
         .unwrap();
@@ -578,7 +656,7 @@ mod tests {
         assert!(status.success());
 
         let wav_path = dir.path().join("preview.wav");
-        extract_preview_audio_wav(&video_path, 200, 1200, 100, &wav_path)
+        extract_preview_audio_wav(&video_path, 200, 1200, 100, &wav_path, None)
             .await
             .unwrap();
         let wav_bytes = std::fs::read(&wav_path).unwrap();
@@ -611,5 +689,21 @@ mod tests {
         }"#;
         let tracks_no_jpn = parse_audio_tracks_json(no_jpn).unwrap();
         assert_eq!(select_best_japanese_audio_track(&tracks_no_jpn), None);
+    }
+
+    #[test]
+    fn selects_japanese_audio_by_title_when_language_mistagged_eng() {
+        let json = r#"{
+            "streams": [
+                { "index": 1, "codec_name": "aac", "channels": 2, "tags": { "language": "eng", "title": "English (HIDIVE, AAC2.0)" }, "disposition": { "default": 1, "comment": 0 } },
+                { "index": 2, "codec_name": "aac", "channels": 2, "tags": { "language": "eng", "title": "Japanese (HIDIVE, AAC2.0)" }, "disposition": { "default": 0, "comment": 0 } }
+            ]
+        }"#;
+        let tracks = parse_audio_tracks_json(json).unwrap();
+        assert_eq!(select_best_japanese_audio_track(&tracks), Some(2));
+        assert_eq!(
+            tracks[1].display_label(),
+            "#2 — Japanese (HIDIVE, AAC2.0) [eng, aac 2ch]"
+        );
     }
 }

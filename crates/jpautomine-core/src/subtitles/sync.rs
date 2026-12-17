@@ -196,8 +196,12 @@ pub fn detect_speech_spans_pcm_s16le(samples: &[i16], sample_rate: u32) -> Vec<(
 }
 
 /// Extracts 8 kHz voice-band mono PCM from `video_path` via FFmpeg and detects speech spans.
-pub async fn extract_audio_vad_spans(video_path: &Path) -> Result<Vec<(u64, u64)>> {
-    let jp_audio_stream = crate::media::resolve_japanese_audio_stream(video_path).await;
+pub async fn extract_audio_vad_spans(
+    video_path: &Path,
+    audio_stream_override: Option<usize>,
+) -> Result<Vec<(u64, u64)>> {
+    let jp_audio_stream =
+        crate::media::resolve_audio_stream(video_path, audio_stream_override).await;
     let mut cmd = Command::new("ffmpeg");
     crate::media::apply_no_window(&mut cmd);
     cmd.stdin(std::process::Stdio::null());
@@ -243,6 +247,7 @@ pub async fn sync_subtitles(
     mode: SubtitleSyncMode,
     split_penalty: f64,
     no_splits: bool,
+    audio_stream_override: Option<usize>,
 ) -> Result<Option<SyncReport>> {
     if mode == SubtitleSyncMode::Off || lines.is_empty() {
         return Ok(None);
@@ -281,7 +286,7 @@ pub async fn sync_subtitles(
     }
 
     if matches!(mode, SubtitleSyncMode::Auto | SubtitleSyncMode::Audio) {
-        let vad_spans = extract_audio_vad_spans(video).await?;
+        let vad_spans = extract_audio_vad_spans(video, audio_stream_override).await?;
         return Ok(align_lines_to_spans(
             lines,
             &vad_spans,

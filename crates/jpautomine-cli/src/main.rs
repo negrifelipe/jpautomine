@@ -71,6 +71,14 @@ enum Commands {
         /// Optional external reference subtitle file for alignment
         #[arg(long)]
         ref_sub: Option<PathBuf>,
+        /// Override audio stream index (use `jpautomine tracks <video>` to list indices)
+        #[arg(long)]
+        audio_track: Option<usize>,
+    },
+    /// List audio tracks in a video file and show which track Auto (JP) selects
+    Tracks {
+        /// Path to video file
+        path: PathBuf,
     },
     /// Synchronize or shift an external subtitle file and write a synced .srt
     Sync {
@@ -94,6 +102,9 @@ enum Commands {
         /// Output .srt path (defaults to <stem>.synced.srt)
         #[arg(short, long)]
         output: Option<PathBuf>,
+        /// Override audio stream index when syncing against audio
+        #[arg(long)]
+        audio_track: Option<usize>,
     },
 }
 
@@ -375,6 +386,7 @@ async fn main() -> Result<()> {
             sync,
             auto_sync,
             ref_sub,
+            audio_track,
         } => {
             let sync_mode_override = sync
                 .map(Into::into)
@@ -423,6 +435,7 @@ async fn main() -> Result<()> {
                     sync_mode_override,
                     ref_sub_path: ref_sub.clone(),
                     previously_seen_words: seen_words.clone(),
+                    audio_stream_override: audio_track,
                 };
                 let res = run_mining_pipeline(&config, &req, Some(tx)).await;
                 let _ = listener.await;
@@ -464,6 +477,7 @@ async fn main() -> Result<()> {
             no_splits,
             split_penalty,
             output,
+            audio_track,
         } => {
             let mut lines = parse_subtitle_file_with_config(&subtitle, &config.subtitles)?;
             let (video_path, ref_sub_path) = match &reference {
@@ -488,6 +502,7 @@ async fn main() -> Result<()> {
                 mode.into(),
                 split_penalty,
                 no_splits,
+                audio_track,
             )
             .await?
             {
@@ -509,6 +524,23 @@ async fn main() -> Result<()> {
             });
             std::fs::write(&out_path, format_srt(&lines))?;
             println!("Wrote {}", out_path.display());
+        }
+        Commands::Tracks { path } => {
+            let tracks = jpautomine_core::media::probe_audio_tracks(&path).await?;
+            if tracks.is_empty() {
+                println!("No audio tracks found in {}", path.display());
+            } else {
+                let auto_jp = jpautomine_core::media::select_best_japanese_audio_track(&tracks);
+                println!("Audio tracks in {}:", path.display());
+                for t in &tracks {
+                    let marker = if auto_jp == Some(t.stream_index) {
+                        "  <-- Auto (JP)"
+                    } else {
+                        ""
+                    };
+                    println!("  {}{}", t.display_label(), marker);
+                }
+            }
         }
     }
 

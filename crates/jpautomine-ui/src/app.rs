@@ -159,6 +159,9 @@ impl JpAutoMineApp {
                         Err(err) => (true, err),
                     });
                 }
+                UiMessage::AudioTracksProbed { video_path, tracks } => {
+                    self.mine.handle_audio_tracks_probed(video_path, tracks);
+                }
                 UiMessage::PreviewAudioFinished {
                     row_index,
                     play_id,
