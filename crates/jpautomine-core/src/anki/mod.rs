@@ -218,6 +218,7 @@ impl AnkiClient {
     }
 
     pub async fn store_media_file(&self, filename: &str, bytes: &[u8]) -> Result<String> {
+        let filename = filename.to_lowercase();
         let data = BASE64.encode(bytes);
         self.invoke(
             "storeMediaFile",
@@ -379,5 +380,23 @@ mod tests {
             .await
             .unwrap();
         assert!(known.is_empty());
+    }
+
+    #[tokio::test]
+    async fn store_media_file_lowercases_filename() {
+        let url = spawn_mock_anki(|action, params| match action {
+            "storeMediaFile" => {
+                assert_eq!(params["filename"], "myshow_ep01_0000.opus");
+                json!({"result": "myshow_ep01_0000.opus", "error": null})
+            }
+            _ => json!({"result": null, "error": "unexpected action"}),
+        })
+        .await;
+        let client = AnkiClient::new(url);
+        let stored = client
+            .store_media_file("MyShow_EP01_0000.OPUS", b"data")
+            .await
+            .unwrap();
+        assert_eq!(stored, "myshow_ep01_0000.opus");
     }
 }

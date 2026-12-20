@@ -435,7 +435,7 @@ pub async fn export_cards_to_anki_with_deps(
                     let hash = &md5_hex(
                         format!("{}_{}", card.expression, card.reading).as_bytes(),
                     )[..8];
-                    let fname = format!("jpautomine_word_{hash}.{}", audio.extension);
+                    let fname = format!("jpautomine_word_{hash}.{}", audio.extension).to_lowercase();
                     anki.store_media_file(&fname, &audio.bytes).await?;
                     card.set_expression_audio_filename(&fname);
                 } else {

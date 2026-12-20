@@ -380,15 +380,15 @@ impl CardData {
     }
 
     pub fn set_audio_filename(&mut self, filename: &str) {
-        self.sentence_audio = format!("[sound:{filename}]");
+        self.sentence_audio = format!("[sound:{}]", filename.to_lowercase());
     }
 
     pub fn set_expression_audio_filename(&mut self, filename: &str) {
-        self.expression_audio = format!("[sound:{filename}]");
+        self.expression_audio = format!("[sound:{}]", filename.to_lowercase());
     }
 
     pub fn set_picture_filename(&mut self, filename: &str) {
-        self.picture = format!("<img src=\"{}\">", escape_html(filename));
+        self.picture = format!("<img src=\"{}\">", escape_html(&filename.to_lowercase()));
     }
 
     pub fn to_field_map(&self) -> BTreeMap<&'static str, String> {
@@ -1348,5 +1348,35 @@ mod tests {
         assert_eq!(pitch_category(1, "", 2), "atamadaka");
         assert_eq!(pitch_category(2, "", 2), "odaka");
         assert_eq!(pitch_category(2, "", 3), "nakadaka");
+    }
+
+    #[test]
+    fn media_references_are_lowercased() {
+        let mut card = CardData::sample_preview(&[]);
+        card.set_audio_filename("MyShow_EP01_0000.OPUS");
+        card.set_expression_audio_filename("JPAutoMine_Word_ABCD1234.MP3");
+        card.set_picture_filename("MyShow_EP01_0000.WEBP");
+
+        let opts = GlossaryConfig::default();
+        let map = card.to_field_map();
+        assert_eq!(map["sentence_audio"], "[sound:myshow_ep01_0000.opus]");
+        assert_eq!(
+            map["expression_audio"],
+            "[sound:jpautomine_word_abcd1234.mp3]"
+        );
+        assert_eq!(map["picture"], "<img src=\"myshow_ep01_0000.webp\">");
+
+        assert_eq!(
+            card.resolve_marker("sentence_audio", &opts).as_deref(),
+            Some("[sound:myshow_ep01_0000.opus]")
+        );
+        assert_eq!(
+            card.resolve_marker("audio", &opts).as_deref(),
+            Some("[sound:jpautomine_word_abcd1234.mp3]")
+        );
+        assert_eq!(
+            card.resolve_marker("picture", &opts).as_deref(),
+            Some("<img src=\"myshow_ep01_0000.webp\">")
+        );
     }
 }

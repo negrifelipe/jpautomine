@@ -54,6 +54,10 @@ pub fn sanitize_filename_stem(s: &str) -> String {
     }
 }
 
+pub fn sanitize_media_stem(s: &str) -> String {
+    sanitize_filename_stem(&s.to_lowercase())
+}
+
 pub fn compute_audio_window(start_ms: u64, end_ms: u64, padding_ms: u64) -> (f64, f64) {
     let padded_start_ms = start_ms.saturating_sub(padding_ms);
     let padded_end_ms = end_ms.saturating_add(padding_ms);
@@ -360,7 +364,7 @@ pub async fn extract_media_batch(
 
     let total = jobs.len();
     let sem = Arc::new(Semaphore::new(media_cfg.concurrency.max(1)));
-    let stem = sanitize_filename_stem(source_stem);
+    let stem = sanitize_media_stem(source_stem);
     let mut set = JoinSet::new();
 
     for job in jobs.iter().cloned() {
@@ -376,7 +380,8 @@ pub async fn extract_media_batch(
             let mut audio_path = None;
             let mut audio_filename = None;
             if cfg.extract_audio {
-                let fname = format!("{stem}_{:04}.{}", job.id, cfg.audio_format.extension());
+                let fname = format!("{stem}_{:04}.{}", job.id, cfg.audio_format.extension())
+                    .to_lowercase();
                 let path = out_dir.join(&fname);
                 let (ss, dur) = compute_audio_window(job.start_ms, job.end_ms, cfg.audio_padding_ms);
                 let args = build_audio_args_with_map(&video, &path, ss, dur, &cfg, jp_audio_stream);
@@ -388,7 +393,7 @@ pub async fn extract_media_batch(
             let mut picture_path = None;
             let mut picture_filename = None;
             if cfg.extract_picture {
-                let fname = format!("{stem}_{:04}.webp", job.id);
+                let fname = format!("{stem}_{:04}.webp", job.id).to_lowercase();
                 let path = out_dir.join(&fname);
                 let ts = compute_screenshot_timestamp(job.start_ms, job.end_ms);
                 let args = build_screenshot_args(&video, &path, ts, &cfg);
@@ -561,6 +566,7 @@ mod tests {
     #[test]
     fn timestamp_and_filename_helpers_work() {
         assert_eq!(sanitize_filename_stem("Ep 01: [Subs].mkv"), "Ep_01___Subs__mkv");
+        assert_eq!(sanitize_media_stem("Ep 01: [Subs].mkv"), "ep_01___subs__mkv");
         let (ss, dur) = compute_audio_window(100, 1100, 300);
         assert!((ss - 0.0).abs() < 1e-6);
         assert!((dur - 1.4).abs() < 1e-6);
@@ -615,7 +621,7 @@ mod tests {
         let cfg = MediaConfig::default();
         let outputs = extract_media_batch(
             &video_path,
-            "ep01",
+            "Ep01_Test",
             &jobs,
             &cfg,
             dir.path(),
@@ -629,6 +635,12 @@ mod tests {
         for out in &outputs {
             assert!(out.audio_path.as_ref().unwrap().is_file());
             assert!(out.picture_path.as_ref().unwrap().is_file());
+            let audio_name = out.audio_filename.as_ref().unwrap();
+            let picture_name = out.picture_filename.as_ref().unwrap();
+            assert_eq!(audio_name, &audio_name.to_lowercase());
+            assert_eq!(picture_name, &picture_name.to_lowercase());
+            assert!(audio_name.starts_with("ep01_test_"));
+            assert!(picture_name.starts_with("ep01_test_"));
         }
     }
 
