@@ -775,6 +775,53 @@ impl ConfigView {
         });
 
         ui.add_space(8.0);
+        ui.strong("Derived Forms");
+        ui.checkbox(
+            &mut state.config.filters.derived_forms.enabled,
+            "Treat derived forms of known words as known",
+        )
+        .on_hover_text(
+            "When enabled, dictionary entries derived from words you already know (e.g. verb stem nouns, お〜/ご〜 prefixes, 〜さ/〜み) are skipped as known during i+1 mining.",
+        );
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            let df = &mut state.config.filters.derived_forms;
+            ui.add_enabled_ui(df.enabled, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("Enable All").clicked() {
+                        df.enable_all_categories();
+                    }
+                    if ui.button("Disable All").clicked() {
+                        df.disable_all_categories();
+                    }
+                });
+                ui.add_space(2.0);
+                ui.checkbox(&mut df.verb_stem_nouns, "Verb stem nouns (動く → 動き)");
+                ui.checkbox(&mut df.honorific_prefixes, "お～ / ご～ prefixes (茶 → お茶)");
+                ui.checkbox(&mut df.potential_passive, "Potential / passive forms (読む → 読める)");
+                ui.checkbox(
+                    &mut df.adverbial_forms,
+                    "Adverbial forms ～く, ～に, ～て (詳しい → 詳しく)",
+                );
+                ui.checkbox(
+                    &mut df.verb_adj_variants,
+                    "Verb and adjective variants (済ませる → 済ます)",
+                );
+                ui.checkbox(
+                    &mut df.appearance_impression,
+                    "Appearance & impression ～げ, ～そう, ～っぽい (怪しい → 怪しげ)",
+                );
+                ui.checkbox(&mut df.adjective_nouns, "Adjective nouns ～さ, ～み (強い → 強さ)");
+                ui.checkbox(&mut df.degree, "Degree ～め, ～すぎる (多い → 多め)");
+                ui.checkbox(
+                    &mut df.feelings_tendencies,
+                    "Feelings & tendencies ～がる, ～がり (怖い → 怖がる)",
+                );
+                ui.checkbox(&mut df.tendency, "Tendency ～がち, ～気味 (遅れる → 遅れがち)");
+                ui.checkbox(&mut df.intensifying_ma, "Intensifying 真っ～ (白い → 真っ白)");
+            });
+        });
+
+        ui.add_space(8.0);
         ui.strong("Ignored Words (ignored.txt — one word per line):");
         let resp = ui.add(
             egui::TextEdit::multiline(&mut self.ignored_words_text)

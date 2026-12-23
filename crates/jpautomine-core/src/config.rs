@@ -105,6 +105,73 @@ impl Default for AnkiConfig {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct DerivedFormsConfig {
+    /// When `true`, derived forms of known/ignored words are also treated as known.
+    pub enabled: bool,
+    pub verb_stem_nouns: bool,
+    pub honorific_prefixes: bool,
+    pub potential_passive: bool,
+    pub adverbial_forms: bool,
+    pub verb_adj_variants: bool,
+    pub appearance_impression: bool,
+    pub adjective_nouns: bool,
+    pub degree: bool,
+    pub feelings_tendencies: bool,
+    pub tendency: bool,
+    pub intensifying_ma: bool,
+}
+
+impl Default for DerivedFormsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            verb_stem_nouns: true,
+            honorific_prefixes: true,
+            potential_passive: true,
+            adverbial_forms: true,
+            verb_adj_variants: true,
+            appearance_impression: true,
+            adjective_nouns: true,
+            degree: true,
+            feelings_tendencies: true,
+            tendency: true,
+            intensifying_ma: true,
+        }
+    }
+}
+
+impl DerivedFormsConfig {
+    pub fn enable_all_categories(&mut self) {
+        self.verb_stem_nouns = true;
+        self.honorific_prefixes = true;
+        self.potential_passive = true;
+        self.adverbial_forms = true;
+        self.verb_adj_variants = true;
+        self.appearance_impression = true;
+        self.adjective_nouns = true;
+        self.degree = true;
+        self.feelings_tendencies = true;
+        self.tendency = true;
+        self.intensifying_ma = true;
+    }
+
+    pub fn disable_all_categories(&mut self) {
+        self.verb_stem_nouns = false;
+        self.honorific_prefixes = false;
+        self.potential_passive = false;
+        self.adverbial_forms = false;
+        self.verb_adj_variants = false;
+        self.appearance_impression = false;
+        self.adjective_nouns = false;
+        self.degree = false;
+        self.feelings_tendencies = false;
+        self.tendency = false;
+        self.intensifying_ma = false;
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct FilterConfig {
@@ -116,6 +183,7 @@ pub struct FilterConfig {
     pub min_sentence_chars: usize,
     pub max_sentence_chars: usize,
     pub ignored_words_path: Option<PathBuf>,
+    pub derived_forms: DerivedFormsConfig,
 }
 
 impl Default for FilterConfig {
@@ -129,6 +197,7 @@ impl Default for FilterConfig {
             min_sentence_chars: 2,
             max_sentence_chars: 120,
             ignored_words_path: None,
+            derived_forms: DerivedFormsConfig::default(),
         }
     }
 }
@@ -501,6 +570,30 @@ only_i_plus_one = false
         assert_eq!(cfg.anki.url, "http://127.0.0.1:8765");
         assert!(!cfg.filters.only_i_plus_one);
         assert_eq!(cfg.filters.max_frequency_rank, Some(20_000));
+        assert!(!cfg.filters.derived_forms.enabled);
+        assert!(cfg.filters.derived_forms.verb_stem_nouns);
         assert_eq!(cfg.media.audio_format, AudioFormat::Opus);
+    }
+
+    #[test]
+    fn derived_forms_toml_overrides_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        fs::write(
+            &path,
+            r#"
+[filters.derived_forms]
+enabled = true
+verb_stem_nouns = false
+intensifying_ma = true
+"#,
+        )
+        .unwrap();
+
+        let cfg = Config::load_from(&path).unwrap();
+        assert!(cfg.filters.derived_forms.enabled);
+        assert!(!cfg.filters.derived_forms.verb_stem_nouns);
+        assert!(cfg.filters.derived_forms.honorific_prefixes);
+        assert!(cfg.filters.derived_forms.intensifying_ma);
     }
 }

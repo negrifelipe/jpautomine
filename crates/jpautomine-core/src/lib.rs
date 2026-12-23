@@ -3,6 +3,7 @@ pub mod audio;
 pub mod batch;
 pub mod card;
 pub mod config;
+pub mod derived;
 pub mod dictionary;
 pub mod events;
 pub mod filter;

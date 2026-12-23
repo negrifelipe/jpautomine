@@ -3,7 +3,8 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 
-use crate::config::FilterConfig;
+use crate::config::{DerivedFormsConfig, FilterConfig};
+use crate::derived::is_derived_from_known;
 use crate::subtitles::SubtitleLine;
 use crate::tokenizer::filter::{highlight_token_in_sentence, is_content_token};
 use crate::tokenizer::{Token, Tokenizer};
@@ -49,13 +50,16 @@ fn is_token_known(
     token: &Token,
     known_words: &HashSet<String>,
     ignored_words: &HashSet<String>,
+    derived_cfg: &DerivedFormsConfig,
 ) -> bool {
     let in_set = |set: &HashSet<String>| {
         set.contains(&token.lemma)
             || set.contains(&token.surface)
             || set.contains(&token.normalized_form)
     };
-    in_set(known_words) || in_set(ignored_words)
+    in_set(known_words)
+        || in_set(ignored_words)
+        || is_derived_from_known(token, known_words, ignored_words, derived_cfg)
 }
 
 /// Selects mining candidates from `lines` using POS filtering, `i+1` rule,
@@ -107,7 +111,7 @@ pub fn select_candidates_with_seen(
             if !is_content_token(&token, filters.exclude_proper_nouns) {
                 continue;
             }
-            if is_token_known(&token, known_words, ignored_words) {
+            if is_token_known(&token, known_words, ignored_words, &filters.derived_forms) {
                 continue;
             }
             if !unique_unknowns.contains_key(&token.lemma) {
@@ -314,5 +318,40 @@ mod tests {
 
         let lemmas: Vec<&str> = cands.iter().map(|c| c.target_token.lemma.as_str()).collect();
         assert_eq!(lemmas, vec!["犬"]);
+    }
+
+    #[test]
+    fn derived_forms_filter_treats_derived_words_as_known_when_enabled() {
+        let mut map = HashMap::new();
+        map.insert("動き".into(), vec![tok("動き", "動き", "名詞")]);
+        map.insert(
+            "動きと犬".into(),
+            vec![
+                tok("動き", "動き", "名詞"),
+                tok("と", "と", "助詞"),
+                tok("犬", "犬", "名詞"),
+            ],
+        );
+        let tokenizer = MockTokenizer { map };
+        let known: HashSet<String> = ["動く".into()].into_iter().collect();
+        let ignored: HashSet<String> = HashSet::new();
+        let lines = vec![line(0, "動き"), line(1, "動きと犬")];
+
+        let mut filters = FilterConfig::default();
+        assert!(!filters.derived_forms.enabled);
+        let off_cands = select_candidates(&lines, &tokenizer, &known, &ignored, &filters).unwrap();
+        let off_lemmas: Vec<&str> = off_cands
+            .iter()
+            .map(|c| c.target_token.lemma.as_str())
+            .collect();
+        assert_eq!(off_lemmas, vec!["動き"]);
+
+        filters.derived_forms.enabled = true;
+        let on_cands = select_candidates(&lines, &tokenizer, &known, &ignored, &filters).unwrap();
+        let on_lemmas: Vec<&str> = on_cands
+            .iter()
+            .map(|c| c.target_token.lemma.as_str())
+            .collect();
+        assert_eq!(on_lemmas, vec!["犬"]);
     }
 }
